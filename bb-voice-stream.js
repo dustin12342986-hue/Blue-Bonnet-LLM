@@ -43,12 +43,16 @@
   }
 
   async function getToken() {
-    var res = await fetch(TOKEN_URL, { method: "POST" });
-    if (!res.ok) throw new Error("token endpoint " + res.status);
-    var data = await res.json();
-    var tok = data.access_token || data.token || data.key;
-    if (!tok) throw new Error("no token in response");
-    return tok;
+    var ctrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+    var t = ctrl ? setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 8000) : null;
+    try {
+      var res = await fetch(TOKEN_URL, ctrl ? { method: "POST", signal: ctrl.signal } : { method: "POST" });
+      if (!res.ok) throw new Error("token endpoint " + res.status);
+      var data = await res.json();
+      var tok = data.access_token || data.token || data.key;
+      if (!tok) throw new Error("no token in response");
+      return tok;
+    } finally { if (t) clearTimeout(t); }
   }
 
   // Open the socket, trying the JWT scheme first then the raw-key scheme.
@@ -58,9 +62,15 @@
       try { ws = new WebSocket(url, [proto, token]); } catch (e) { reject(e); return; }
       ws.binaryType = "arraybuffer";
       var settled = false;
-      ws.onopen = function () { if (!settled) { settled = true; resolve(ws); } };
-      ws.onclose = function () { if (!settled) { settled = true; reject(new Error("closed before open")); } };
-      ws.onerror = function () { if (!settled) { settled = true; try { ws.close(); } catch (e) {} reject(new Error("ws error")); } };
+      // No timeout here means a socket that connects but never finishes the
+      // handshake hangs the whole engine forever. Give up fast so the caller
+      // can fall back to the browser recognizer.
+      var timer = setTimeout(function () {
+        if (!settled) { settled = true; try { ws.close(); } catch (e) {} reject(new Error("connect timeout")); }
+      }, 6000);
+      ws.onopen = function () { if (!settled) { settled = true; clearTimeout(timer); resolve(ws); } };
+      ws.onclose = function () { if (!settled) { settled = true; clearTimeout(timer); reject(new Error("closed before open")); } };
+      ws.onerror = function () { if (!settled) { settled = true; clearTimeout(timer); try { ws.close(); } catch (e) {} reject(new Error("ws error")); } };
     });
   }
 

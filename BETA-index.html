@@ -3334,6 +3334,13 @@ BOUNDARIES
   }
 
   // ---- Voice: listening (speech-to-text) ----
+  let voiceDiagBudget = 0;
+  function voiceDiag(msg) {
+    if (voiceDiagBudget <= 0) return;
+    voiceDiagBudget--;
+    try { render("assistant", "🎤 " + msg); } catch (e) {}
+  }
+
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 
   if (SR) {
@@ -3447,6 +3454,7 @@ BOUNDARIES
       clearSpeechTimer();
       listening = true; micBtn.classList.add("listening");
       voiceSession = await BBVoiceStream.start({
+        onOpen: function () { voiceDiag("listening"); },
         onInterim: function (t) { sessionText = t; armSilence(); },
         onFinal: function (t) { committed = joinOverlap(committed, t); sessionText = ""; armSilence(); },
         onUtteranceEnd: function () { armSilence(); },
@@ -3587,9 +3595,10 @@ BOUNDARIES
     // Prefer the single-stream engine; fall back to the browser recognizer
     // if it isn't configured or has failed once this session.
     if (!streamFailed && recognition.__streamAvailable && recognition.__streamAvailable()) {
-      recognition.__startStream().catch(function () {
+      recognition.__startStream().catch(function (err) {
         streamFailed = true;
         if (recognition.__stopStream) recognition.__stopStream();
+        voiceDiag("using basic mic (" + ((err && err.message) || "stream off") + ")");
         startListening();   // retry down the browser-recognizer path
       });
       return;
@@ -3808,8 +3817,12 @@ BOUNDARIES
     conversationMode = !conversationMode;
     voiceToggle.classList.toggle("on", conversationMode);
     if (conversationMode) {
+      voiceDiagBudget = 3;
       render("assistant", "Conversation mode is on — I'll speak my answers out loud and start listening again after each one. Tap the button again to turn it off.");
-      speak("Conversation mode is on. Go ahead, I'm listening.", () => startListening());
+      let greetDone = false;
+      const beginListening = () => { if (greetDone) return; greetDone = true; startListening(); };
+      speak("Conversation mode is on. Go ahead, I'm listening.", beginListening);
+      setTimeout(beginListening, 4000);
     } else {
       if (synth) synth.cancel();
       if (!(recognition && recognition.__stopStream && recognition.__stopStream())) {
