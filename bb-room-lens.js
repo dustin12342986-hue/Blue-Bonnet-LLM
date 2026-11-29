@@ -104,71 +104,66 @@
     return { e: e, hop: hop, hopMs: hop / sr * 1000 };
   }
 
-  // Schroeder backward integration on one decay segment of frame energies.
-  // Returns RT60 seconds, or null if the segment isn't a usable decay.
-  function rt60FromSegment(e, start, end, hopMs) {
-    var N = end - start;
-    if (N < 6) return null;
-    var edc = new Float64Array(N);
-    var acc = 0;
-    for (var i = N - 1; i >= 0; i--) { acc += e[start + i]; edc[i] = acc; }
-    if (edc[0] <= 0) return null;
-    var ref = edc[0];
+  // Energy to a dB curve, referenced to the loudest frame. The reference
+  // cancels out of any slope, so it only sets the zero point.
+  function dbEnvelope(e) {
+    var N = e.length, peak = 0;
+    for (var i = 0; i < N; i++) if (e[i] > peak) peak = e[i];
+    var ref = peak > 0 ? peak : 1;
     var db = new Float64Array(N);
-    for (var j = 0; j < N; j++) db[j] = 10 * Math.log10(Math.max(edc[j] / ref, 1e-12));
-    // Fit the straightest usable span: -5 dB down to -25 (T20), else -20 (T15).
-    function fit(hi, lo) {
-      var i0 = -1, i1 = -1;
-      for (var k = 0; k < N; k++) {
-        if (i0 < 0 && db[k] <= hi) i0 = k;
-        if (db[k] <= lo) { i1 = k; break; }
-      }
-      if (i0 < 0 || i1 < 0 || i1 - i0 < 4) return null;
-      // least-squares slope of dB vs time (seconds)
-      var n = i1 - i0 + 1, sx = 0, sy = 0, sxx = 0, sxy = 0;
-      for (var k2 = i0; k2 <= i1; k2++) {
-        var t = (k2 - i0) * hopMs / 1000;
-        sx += t; sy += db[k2]; sxx += t * t; sxy += t * db[k2];
-      }
-      var denom = n * sxx - sx * sx;
-      if (Math.abs(denom) < 1e-12) return null;
-      var slope = (n * sxy - sx * sy) / denom;   // dB per second, negative
-      if (slope >= -1) return null;               // not actually decaying
-      return -60 / slope;
-    }
-    return fit(-5, -25) || fit(-5, -20);
+    for (var j = 0; j < N; j++) db[j] = 10 * Math.log10(Math.max(e[j] / ref, 1e-10));
+    return db;
   }
 
-  // Find free-decay segments: a peak that falls >= dropDb into relative quiet
-  // over >= minMs before the next rise. Returns [start,end] index pairs.
-  function decaySegments(e, hopMs) {
-    var N = e.length;
-    if (!N) return [];
-    var peak = 0; for (var i = 0; i < N; i++) if (e[i] > peak) peak = e[i];
-    if (peak <= 0) return [];
-    var floor = peak * 1e-4;
-    var minFrames = Math.max(6, Math.round(200 / hopMs));
-    var segs = [];
+  // Decaying runs on the dB curve. Not clean silences, which a packed hall
+  // never gives, but every stretch where the level is falling: a run starts
+  // at a local peak and follows the sound down to its lowest point before the
+  // next sound lifts it more than 3 dB. A concert is full of these, after
+  // every phrase and chord, sitting on top of applause and reverb.
+  function decayRuns(db, hopMs) {
+    var N = db.length, runs = [];
+    var minFrames = Math.max(6, Math.round(160 / hopMs));
     var k = 1;
     while (k < N - 1) {
-      // a local maximum, loud enough to matter
-      if (e[k] > e[k - 1] && e[k] >= e[k + 1] && e[k] > peak * 0.03) {
-        var start = k, j = k, riseTol = 0, lastHigh = e[k];
+      if (db[k] >= db[k - 1] && db[k] > db[k + 1]) {
+        var i0 = k, runMin = db[k], iMin = k, j = k;
         while (j < N - 1) {
           j++;
-          if (e[j] > lastHigh * 1.6) break;        // a new sound started
-          if (e[j] < lastHigh) lastHigh = e[j];
-          if (e[j] < floor) break;
+          if (db[j] < runMin) { runMin = db[j]; iMin = j; }
+          if (db[j] > runMin + 3) break;   // a new sound lifted the level
         }
-        var end = j;
-        if (end - start >= minFrames) {
-          var drop = 10 * Math.log10(Math.max(e[start], 1e-20) / Math.max(e[end], 1e-20));
-          if (drop >= 18) { segs.push([start, end]); k = end; continue; }
-        }
-      }
-      k++;
+        if (iMin - i0 >= minFrames) runs.push([i0, iMin]);
+        k = Math.max(iMin, k + 1);
+      } else k++;
     }
-    return segs;
+    return runs;
+  }
+
+  // RT60 from one run. Skip the first 5 dB (the direct sound dying, steeper
+  // than the room), then fit the straight reverberant tail down to -25 dB or
+  // the run's end. Only a genuinely straight fall is trusted, so a wobble of
+  // overlapping sounds is thrown out rather than guessed.
+  function rt60FromRun(db, i0, i1, hopMs) {
+    var top = db[i0], s = -1, e = -1;
+    for (var k = i0; k <= i1; k++) { if (s < 0 && db[k] <= top - 5) { s = k; break; } }
+    if (s < 0) return null;
+    var lo = top - 25;
+    for (var k = s; k <= i1; k++) { if (db[k] <= lo) { e = k; break; } }
+    if (e < 0) e = i1;
+    if (e - s < 4) return null;
+    if (db[s] - db[e] < 8) return null;             // needs real fall to fit
+    var n = e - s + 1, sx = 0, sy = 0, sxx = 0, sxy = 0, syy = 0;
+    for (var k = s; k <= e; k++) {
+      var t = (k - s) * hopMs / 1000, y = db[k];
+      sx += t; sy += y; sxx += t * t; sxy += t * y; syy += y * y;
+    }
+    var den = n * sxx - sx * sx;
+    if (Math.abs(den) < 1e-12) return null;
+    var slope = (n * sxy - sx * sy) / den;
+    if (slope >= -1) return null;
+    var r = (n * sxy - sx * sy) / Math.sqrt(Math.max(den, 1e-12) * Math.max(n * syy - sy * sy, 1e-12));
+    if (r * r < 0.85) return null;                  // not straight enough
+    return -60 / slope;
   }
 
   function median(a) {
@@ -180,12 +175,19 @@
 
   function rt60Band(x, sr, kind) {
     var filtered = kind === "broadband" ? x : band(x, sr, kind);
-    var fe = frameEnergy(filtered, sr, 5);     // 5 ms hop
-    var segs = decaySegments(fe.e, fe.hopMs);
+    var fe = frameEnergy(filtered, sr, 10);        // 10 ms hop, smoother for music
+    var db = dbEnvelope(fe.e);
+    // light 3-frame smoothing so signal fine structure doesn't break runs
+    var sm = new Float64Array(db.length);
+    for (var i = 0; i < db.length; i++) {
+      var a = i > 0 ? db[i - 1] : db[i], b = i < db.length - 1 ? db[i + 1] : db[i];
+      sm[i] = (a + db[i] + b) / 3;
+    }
+    var runs = decayRuns(sm, fe.hopMs);
     var vals = [];
-    for (var i = 0; i < segs.length; i++) {
-      var r = rt60FromSegment(fe.e, segs[i][0], segs[i][1], fe.hopMs);
-      if (r && r > 0.05 && r < 12) vals.push(r);
+    for (var i = 0; i < runs.length; i++) {
+      var r = rt60FromRun(sm, runs[i][0], runs[i][1], fe.hopMs);
+      if (r && r > 0.1 && r < 6) vals.push(r);
     }
     return { rt60: median(vals), decays: vals.length };
   }
@@ -367,8 +369,9 @@
       var mid = rt60Band(x, sr, "mid");
       var high = rt60Band(x, sr, "high");
       var totalDecays = broad.decays;
-      if (totalDecays === 0) notes.push("No clean decays found. The clip may be too short, too quiet, or wall-to-wall loud with no gaps for the room to ring out. Decay needs moments where a sound stops.");
-      else if (totalDecays < 3) notes.push("Only " + totalDecays + " usable decay" + (totalDecays === 1 ? "" : "s") + " found, so the decay numbers are a rough read. More transients into silence would tighten them.");
+      if (totalDecays === 0) notes.push("No decay slopes stood out. The clip may be very short, very quiet, or heavily compressed so the tails never fall cleanly. A longer stretch, or the moments after loud passages, usually gives it something to read.");
+      else if (totalDecays < 3) notes.push("Only " + totalDecays + " usable decay" + (totalDecays === 1 ? "" : "s") + " found, so the decay numbers are a rough read. A longer clip with more phrase endings would tighten them.");
+      else notes.push("Decay read from " + totalDecays + " falling passages across the clip, no silence required, which is how a live hall recording is measured.");
 
       var tr = transientReport(x, sr);
       if (!tr.found) notes.push("No clean attack stood out, so direct-to-reverberant, clarity, and reflection distances are unavailable. A hard transient with quiet before it is what those need.");
