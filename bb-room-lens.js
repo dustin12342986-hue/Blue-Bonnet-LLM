@@ -1,0 +1,445 @@
+/* bb-room-lens.js — the room as a lens.
+ *
+ * A separate measurement surface. It reads a recording (or a captured live
+ * clip) and reports the acoustic character of the space it was recorded in.
+ * It does NOT touch the crossing or how matching is scored. It only measures
+ * and reports, the same way the audio texture lens does.
+ *
+ * What it reads out of a recording, and how honest each number is:
+ *
+ *   Decay (RT60), per band        strong, blind-friendly.
+ *       How long sound takes to fall 60 dB. Measured from the free decays
+ *       the music already contains, the moments a note or hit falls into
+ *       relative quiet. Done per frequency band because real rooms ring
+ *       longer in the low end.
+ *
+ *   Direct-to-reverberant ratio    medium. needs a clean transient.
+ *   Clarity (C80)                  medium. needs a clean transient.
+ *       How much of the sound is the source itself versus the room around
+ *       it. Pulled from the single cleanest attack in the clip.
+ *
+ *   Early reflections, as distance partial. rides on transients, single
+ *       channel so these are PATH LENGTHS, not directions. Each reflection
+ *       after a hard attack is a surface that far of extra path away.
+ *
+ *   Tone, in the lens vocabulary   the colour the space lends the sound,
+ *       spoken as bright/dark, thick/thin, rough, tense, so it reaches the
+ *       rest of the lens through the same words.
+ *
+ * Public API:
+ *   BBRoom.analyzeFile(File|Blob, opts) -> Promise<report>
+ *   BBRoom.analyzeBuffer(AudioBuffer, opts) -> Promise<report>
+ *   BBRoom.recordAndAnalyze({ seconds, onCountdown }) -> Promise<report>
+ *   BBRoom.speedOfSound  // m/s, so the caller can see the constant used
+ *
+ * It computes nothing about meaning and changes no matching code.
+ */
+(function (g) {
+  "use strict";
+
+  var C_MS = 343;            // speed of sound, m/s, dry air ~20C
+  var FT_PER_MS = C_MS / 1000 * 3.28084;   // extra feet of path per ms of delay
+  var M_PER_MS  = C_MS / 1000;             // extra metres of path per ms of delay
+
+  function AC() { return new (g.AudioContext || g.webkitAudioContext)(); }
+
+  // ---- small DSP helpers -------------------------------------------------
+
+  function downmix(buf) {
+    var n = buf.length, ch = buf.numberOfChannels;
+    var out = new Float32Array(n);
+    for (var c = 0; c < ch; c++) {
+      var d = buf.getChannelData(c);
+      for (var i = 0; i < n; i++) out[i] += d[i];
+    }
+    if (ch > 1) for (var j = 0; j < n; j++) out[j] /= ch;
+    return out;
+  }
+
+  // RBJ biquad. type: "lowpass" | "highpass" | "bandpass". Runs in place.
+  function biquad(x, sr, type, f0, Q) {
+    var w0 = 2 * Math.PI * f0 / sr, cs = Math.cos(w0), sn = Math.sin(w0);
+    var alpha = sn / (2 * Q);
+    var b0, b1, b2, a0, a1, a2;
+    if (type === "lowpass") {
+      b0 = (1 - cs) / 2; b1 = 1 - cs; b2 = (1 - cs) / 2;
+      a0 = 1 + alpha; a1 = -2 * cs; a2 = 1 - alpha;
+    } else if (type === "highpass") {
+      b0 = (1 + cs) / 2; b1 = -(1 + cs); b2 = (1 + cs) / 2;
+      a0 = 1 + alpha; a1 = -2 * cs; a2 = 1 - alpha;
+    } else { // bandpass (constant 0 dB peak)
+      b0 = alpha; b1 = 0; b2 = -alpha;
+      a0 = 1 + alpha; a1 = -2 * cs; a2 = 1 - alpha;
+    }
+    b0 /= a0; b1 /= a0; b2 /= a0; a1 /= a0; a2 /= a0;
+    var y = new Float32Array(x.length);
+    var x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+    for (var i = 0; i < x.length; i++) {
+      var xi = x[i];
+      var yi = b0 * xi + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+      x2 = x1; x1 = xi; y2 = y1; y1 = yi;
+      y[i] = yi;
+    }
+    return y;
+  }
+
+  function band(x, sr, kind) {
+    if (kind === "low")  return biquad(x, sr, "lowpass", 500, 0.707);
+    if (kind === "high") return biquad(x, sr, "highpass", 2000, 0.707);
+    // mid: band-limit 500..2000 by stacking a highpass then a lowpass
+    var hp = biquad(x, sr, "highpass", 500, 0.707);
+    return biquad(hp, sr, "lowpass", 2000, 0.707);
+  }
+
+  // Frame energy envelope. hopMs sets the time resolution of decay fitting.
+  function frameEnergy(x, sr, hopMs) {
+    var hop = Math.max(1, Math.round(sr * hopMs / 1000));
+    var m = Math.floor(x.length / hop);
+    var e = new Float32Array(m);
+    for (var k = 0; k < m; k++) {
+      var s = 0, base = k * hop;
+      for (var i = 0; i < hop; i++) { var v = x[base + i]; s += v * v; }
+      e[k] = s / hop;
+    }
+    return { e: e, hop: hop, hopMs: hop / sr * 1000 };
+  }
+
+  // Schroeder backward integration on one decay segment of frame energies.
+  // Returns RT60 seconds, or null if the segment isn't a usable decay.
+  function rt60FromSegment(e, start, end, hopMs) {
+    var N = end - start;
+    if (N < 6) return null;
+    var edc = new Float64Array(N);
+    var acc = 0;
+    for (var i = N - 1; i >= 0; i--) { acc += e[start + i]; edc[i] = acc; }
+    if (edc[0] <= 0) return null;
+    var ref = edc[0];
+    var db = new Float64Array(N);
+    for (var j = 0; j < N; j++) db[j] = 10 * Math.log10(Math.max(edc[j] / ref, 1e-12));
+    // Fit the straightest usable span: -5 dB down to -25 (T20), else -20 (T15).
+    function fit(hi, lo) {
+      var i0 = -1, i1 = -1;
+      for (var k = 0; k < N; k++) {
+        if (i0 < 0 && db[k] <= hi) i0 = k;
+        if (db[k] <= lo) { i1 = k; break; }
+      }
+      if (i0 < 0 || i1 < 0 || i1 - i0 < 4) return null;
+      // least-squares slope of dB vs time (seconds)
+      var n = i1 - i0 + 1, sx = 0, sy = 0, sxx = 0, sxy = 0;
+      for (var k2 = i0; k2 <= i1; k2++) {
+        var t = (k2 - i0) * hopMs / 1000;
+        sx += t; sy += db[k2]; sxx += t * t; sxy += t * db[k2];
+      }
+      var denom = n * sxx - sx * sx;
+      if (Math.abs(denom) < 1e-12) return null;
+      var slope = (n * sxy - sx * sy) / denom;   // dB per second, negative
+      if (slope >= -1) return null;               // not actually decaying
+      return -60 / slope;
+    }
+    return fit(-5, -25) || fit(-5, -20);
+  }
+
+  // Find free-decay segments: a peak that falls >= dropDb into relative quiet
+  // over >= minMs before the next rise. Returns [start,end] index pairs.
+  function decaySegments(e, hopMs) {
+    var N = e.length;
+    if (!N) return [];
+    var peak = 0; for (var i = 0; i < N; i++) if (e[i] > peak) peak = e[i];
+    if (peak <= 0) return [];
+    var floor = peak * 1e-4;
+    var minFrames = Math.max(6, Math.round(200 / hopMs));
+    var segs = [];
+    var k = 1;
+    while (k < N - 1) {
+      // a local maximum, loud enough to matter
+      if (e[k] > e[k - 1] && e[k] >= e[k + 1] && e[k] > peak * 0.03) {
+        var start = k, j = k, riseTol = 0, lastHigh = e[k];
+        while (j < N - 1) {
+          j++;
+          if (e[j] > lastHigh * 1.6) break;        // a new sound started
+          if (e[j] < lastHigh) lastHigh = e[j];
+          if (e[j] < floor) break;
+        }
+        var end = j;
+        if (end - start >= minFrames) {
+          var drop = 10 * Math.log10(Math.max(e[start], 1e-20) / Math.max(e[end], 1e-20));
+          if (drop >= 18) { segs.push([start, end]); k = end; continue; }
+        }
+      }
+      k++;
+    }
+    return segs;
+  }
+
+  function median(a) {
+    if (!a.length) return null;
+    var b = a.slice().sort(function (x, y) { return x - y; });
+    var m = b.length >> 1;
+    return b.length % 2 ? b[m] : (b[m - 1] + b[m]) / 2;
+  }
+
+  function rt60Band(x, sr, kind) {
+    var filtered = kind === "broadband" ? x : band(x, sr, kind);
+    var fe = frameEnergy(filtered, sr, 5);     // 5 ms hop
+    var segs = decaySegments(fe.e, fe.hopMs);
+    var vals = [];
+    for (var i = 0; i < segs.length; i++) {
+      var r = rt60FromSegment(fe.e, segs[i][0], segs[i][1], fe.hopMs);
+      if (r && r > 0.05 && r < 12) vals.push(r);
+    }
+    return { rt60: median(vals), decays: vals.length };
+  }
+
+  // ---- transient-based quasi impulse response ----------------------------
+
+  // Pick the cleanest attack: a strong peak with a quiet run-up, so the
+  // direct sound stands alone and its reflections aren't buried under the
+  // sound before it.
+  function bestTransient(x, sr) {
+    var fe = frameEnergy(x, sr, 2);            // 2 ms frames
+    var e = fe.e, N = e.length;
+    var peak = 0; for (var i = 0; i < N; i++) if (e[i] > peak) peak = e[i];
+    if (peak <= 0) return null;
+    var lead = Math.max(3, Math.round(40 / fe.hopMs));  // 40 ms of run-up
+    var best = null, bestScore = 0;
+    for (var k = lead; k < N - lead; k++) {
+      if (e[k] < peak * 0.5) continue;
+      if (!(e[k] > e[k - 1] && e[k] >= e[k + 1])) continue;
+      var before = 0; for (var b = k - lead; b < k - 1; b++) before += e[b];
+      before /= (lead - 1);
+      var contrast = e[k] / Math.max(before, peak * 1e-6);   // attack sharpness
+      if (contrast > bestScore) { bestScore = contrast; best = k; }
+    }
+    if (best == null || bestScore < 4) return null;
+    return { frame: best, sample: best * fe.hop, contrast: bestScore };
+  }
+
+  function envelope(x, sr, smoothMs) {
+    var w = Math.max(1, Math.round(sr * smoothMs / 1000));
+    var out = new Float32Array(x.length);
+    var acc = 0;
+    for (var i = 0; i < x.length; i++) {
+      acc += Math.abs(x[i]);
+      if (i >= w) acc -= Math.abs(x[i - w]);
+      out[i] = acc / Math.min(i + 1, w);
+    }
+    return out;
+  }
+
+  function transientReport(x, sr) {
+    var t = bestTransient(x, sr);
+    if (!t) return { found: false };
+    var t0 = t.sample;
+    var env = envelope(x, sr, 0.5);
+    // direct peak: strongest sample within +-2 ms of the frame peak
+    var win = Math.round(sr * 0.002);
+    var d0 = t0, dmax = 0;
+    for (var i = Math.max(0, t0 - win); i < Math.min(x.length, t0 + win); i++) {
+      if (env[i] > dmax) { dmax = env[i]; d0 = i; }
+    }
+    function energy(a, b) {
+      a = Math.max(0, a); b = Math.min(x.length, b);
+      var s = 0; for (var i = a; i < b; i++) s += x[i] * x[i]; return s;
+    }
+    var ms = function (m) { return Math.round(sr * m / 1000); };
+    // direct-to-reverberant: direct window ~2.5 ms vs the tail out to 1 s
+    var dEnd = d0 + ms(2.5);
+    var tailEnd = Math.min(x.length, d0 + ms(1000));
+    var eDirect = energy(d0 - ms(0.5), dEnd);
+    var eRev = energy(dEnd, tailEnd);
+    var drr = eRev > 0 ? 10 * Math.log10(eDirect / eRev) : null;
+    // clarity C80: early 0..80 ms vs late 80..end
+    var eEarly = energy(d0, d0 + ms(80));
+    var eLate = energy(d0 + ms(80), tailEnd);
+    var c80 = eLate > 0 ? 10 * Math.log10(eEarly / eLate) : null;
+    // early reflections: envelope maxima 2..60 ms after direct, above 10% of
+    // direct, spaced >= 1.5 ms apart.
+    // A reflection is a genuine new arrival: a rise that clears the dip
+    // before it. Tracking the valley since the last accepted peak rejects
+    // the ripple that sits on a smooth decay and would read as phantom walls.
+    var refs = [];
+    var from = d0 + ms(3), to = d0 + ms(60);
+    var minGap = ms(2), last = -minGap;
+    var thresh = dmax * 0.12;
+    var valley = env[from];
+    for (var k = from + 1; k < Math.min(to, x.length) - 1; k++) {
+      if (env[k] < valley) valley = env[k];
+      if (env[k] > thresh && env[k] > env[k - 1] && env[k] >= env[k + 1]
+          && env[k] >= valley * 1.8 && k - last >= minGap) {
+        var delayMs = (k - d0) / sr * 1000;
+        refs.push({
+          delayMs: +delayMs.toFixed(1),
+          pathFt: +(delayMs * FT_PER_MS).toFixed(1),
+          pathM: +(delayMs * M_PER_MS).toFixed(2),
+          level: +(20 * Math.log10(Math.max(env[k] / dmax, 1e-6))).toFixed(1)
+        });
+        last = k; valley = env[k];
+      }
+    }
+    refs.sort(function (a, b) { return b.level - a.level; });
+    return {
+      found: true,
+      contrast: +t.contrast.toFixed(1),
+      drrDb: drr == null ? null : +drr.toFixed(1),
+      c80Db: c80 == null ? null : +c80.toFixed(1),
+      reflections: refs.slice(0, 6).sort(function (a, b) { return a.delayMs - b.delayMs; })
+    };
+  }
+
+  // ---- tone, spoken in the lens vocabulary -------------------------------
+  // Offline FFT so we don't have to play the clip in real time. The threshold
+  // constants mirror the audio texture lens so the words line up.
+
+  function fft(re, im) {
+    var n = re.length, j = 0;
+    for (var i = 0; i < n - 1; i++) {
+      if (i < j) { var tr = re[i]; re[i] = re[j]; re[j] = tr; var ti = im[i]; im[i] = im[j]; im[j] = ti; }
+      var m = n >> 1;
+      while (m >= 1 && j >= m) { j -= m; m >>= 1; }
+      j += m;
+    }
+    for (var len = 2; len <= n; len <<= 1) {
+      var ang = -2 * Math.PI / len, wr = Math.cos(ang), wi = Math.sin(ang);
+      for (var s = 0; s < n; s += len) {
+        var cr = 1, ci = 0;
+        for (var k = 0; k < len / 2; k++) {
+          var a = s + k, b = s + k + len / 2;
+          var tr2 = cr * re[b] - ci * im[b], ti2 = cr * im[b] + ci * re[b];
+          re[b] = re[a] - tr2; im[b] = im[a] - ti2;
+          re[a] += tr2; im[a] += ti2;
+          var ncr = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = ncr;
+        }
+      }
+    }
+  }
+
+  function toneWords(x, sr) {
+    var FFT = 2048, nyq = sr / 2;
+    var hop = FFT, frames = 0;
+    var sumCentroid = 0, sumSpread = 0, sumFlux = 0, prevMag = null;
+    var win = new Float32Array(FFT);
+    for (var i = 0; i < FFT; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (FFT - 1));
+    for (var start = 0; start + FFT <= x.length; start += hop) {
+      var re = new Float64Array(FFT), im = new Float64Array(FFT);
+      var e = 0;
+      for (var n = 0; n < FFT; n++) { var s = x[start + n] * win[n]; re[n] = s; e += s * s; }
+      if (e < 1e-7) continue;
+      fft(re, im);
+      var half = FFT >> 1, mag = new Float64Array(half), msum = 0, csum = 0;
+      for (var b = 0; b < half; b++) {
+        var m = Math.sqrt(re[b] * re[b] + im[b] * im[b]);
+        mag[b] = m; msum += m; csum += m * (b / half * nyq);
+      }
+      if (msum <= 0) continue;
+      var centroid = csum / msum;
+      var sp = 0;
+      for (var b2 = 0; b2 < half; b2++) { var f = b2 / half * nyq - centroid; sp += mag[b2] * f * f; }
+      var spread = Math.sqrt(sp / msum);
+      var flux = 0;
+      if (prevMag) for (var b3 = 0; b3 < half; b3++) { var d = mag[b3] - prevMag[b3]; if (d > 0) flux += d; }
+      prevMag = mag;
+      sumCentroid += centroid / nyq;
+      sumSpread += spread / nyq;
+      sumFlux += flux / half;
+      frames++;
+    }
+    if (!frames) return { qualities: [], centroidHz: null };
+    var cN = sumCentroid / frames, sN = sumSpread / frames, fN = sumFlux / frames;
+    var words = [];
+    words.push(cN >= 0.22 ? "bright" : "dark");
+    words.push(sN >= 0.18 ? "thick" : "thin");
+    if (fN >= 0.004) words.push("rough");
+    if ((fN * 40 + sN) >= 0.55) words.push("tense");
+    return { qualities: words, centroidHz: Math.round(cN * nyq) };
+  }
+
+  // ---- compose -----------------------------------------------------------
+
+  function analyzeBuffer(buf, opts) {
+    opts = opts || {};
+    return new Promise(function (resolve) {
+      var sr = buf.sampleRate;
+      var x = downmix(buf);
+      var notes = [];
+
+      var broad = rt60Band(x, sr, "broadband");
+      var low = rt60Band(x, sr, "low");
+      var mid = rt60Band(x, sr, "mid");
+      var high = rt60Band(x, sr, "high");
+      var totalDecays = broad.decays;
+      if (totalDecays === 0) notes.push("No clean decays found. The clip may be too short, too quiet, or wall-to-wall loud with no gaps for the room to ring out. Decay needs moments where a sound stops.");
+      else if (totalDecays < 3) notes.push("Only " + totalDecays + " usable decay" + (totalDecays === 1 ? "" : "s") + " found, so the decay numbers are a rough read. More transients into silence would tighten them.");
+
+      var tr = transientReport(x, sr);
+      if (!tr.found) notes.push("No clean attack stood out, so direct-to-reverberant, clarity, and reflection distances are unavailable. A hard transient with quiet before it is what those need.");
+      else notes.push("Reflection distances are extra PATH length, not direction. One channel can't tell you which wall, only that a surface sits that far of bounce away.");
+
+      var tone = toneWords(x, sr);
+      notes.push("Tone is the overall colour of the recording, room and source together. Pure room colour would need the decay tails alone, which is a later pass.");
+
+      resolve({
+        sampleRate: sr,
+        durationSec: +(buf.length / sr).toFixed(1),
+        rt60: {
+          broadband: broad.rt60, low: low.rt60, mid: mid.rt60, high: high.rt60,
+          decaysUsed: totalDecays
+        },
+        directToReverberantDb: tr.found ? tr.drrDb : null,
+        clarityC80Db: tr.found ? tr.c80Db : null,
+        reflections: tr.found ? tr.reflections : [],
+        transientContrast: tr.found ? tr.contrast : null,
+        tone: tone,
+        speedOfSound: C_MS,
+        notes: notes
+      });
+    });
+  }
+
+  function decode(arrayBuffer) {
+    return new Promise(function (resolve, reject) {
+      var ctx = AC();
+      ctx.decodeAudioData(arrayBuffer,
+        function (buf) { try { ctx.close(); } catch (e) {} resolve(buf); },
+        function (err) { try { ctx.close(); } catch (e) {} reject(err || new Error("could not decode audio")); });
+    });
+  }
+
+  function analyzeFile(file, opts) {
+    return file.arrayBuffer().then(decode).then(function (buf) { return analyzeBuffer(buf, opts); });
+  }
+
+  function recordAndAnalyze(opts) {
+    opts = opts || {};
+    var seconds = opts.seconds || 15;
+    return navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+    }).then(function (stream) {
+      return new Promise(function (resolve, reject) {
+        var chunks = [];
+        var mr;
+        try { mr = new MediaRecorder(stream); }
+        catch (e) { stream.getTracks().forEach(function (t) { t.stop(); }); reject(e); return; }
+        mr.ondataavailable = function (ev) { if (ev.data && ev.data.size) chunks.push(ev.data); };
+        mr.onstop = function () {
+          stream.getTracks().forEach(function (t) { t.stop(); });
+          var blob = new Blob(chunks, { type: mr.mimeType || "audio/webm" });
+          analyzeFile(blob, opts).then(resolve, reject);
+        };
+        mr.start();
+        var left = seconds;
+        if (opts.onCountdown) opts.onCountdown(left);
+        var iv = setInterval(function () {
+          left--; if (opts.onCountdown) opts.onCountdown(left);
+          if (left <= 0) { clearInterval(iv); try { mr.stop(); } catch (e) {} }
+        }, 1000);
+      });
+    });
+  }
+
+  g.BBRoom = {
+    analyzeFile: analyzeFile,
+    analyzeBuffer: analyzeBuffer,
+    recordAndAnalyze: recordAndAnalyze,
+    speedOfSound: C_MS
+  };
+})(typeof window !== "undefined" ? window : globalThis);

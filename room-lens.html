@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Room Lens</title>
+<style>
+  :root {
+    --bg:#12151A; --panel:#171B22; --panel2:#1D222B; --border:#2A3038;
+    --text:#E8EAED; --muted:#8A93A3; --dim:#5C6472;
+    --accent:#8B9AE8; --accent-ink:#14161B; --accent-soft:rgba(139,154,232,0.12); --accent-line:rgba(139,154,232,0.30);
+  }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) {
+      --bg:#F4F4F1; --panel:#FFFFFF; --panel2:#EDEDE8; --border:#DEDDD6;
+      --text:#23262C; --muted:#63666D; --dim:#94979E;
+      --accent:#2E3C87; --accent-ink:#FFFFFF; --accent-soft:rgba(46,60,135,0.07); --accent-line:rgba(46,60,135,0.22);
+    }
+  }
+  :root[data-theme="light"] {
+    --bg:#F4F4F1; --panel:#FFFFFF; --panel2:#EDEDE8; --border:#DEDDD6;
+    --text:#23262C; --muted:#63666D; --dim:#94979E;
+    --accent:#2E3C87; --accent-ink:#FFFFFF; --accent-soft:rgba(46,60,135,0.07); --accent-line:rgba(46,60,135,0.22);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin:0; background:var(--bg); color:var(--text); line-height:1.5;
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap { max-width:760px; margin:0 auto; padding:28px 16px 64px; }
+  header h1 { font-size:26px; margin:0 0 4px; letter-spacing:-0.01em; }
+  header p { margin:0; color:var(--muted); font-size:15px; }
+  .intro { margin:18px 0 24px; color:var(--muted); font-size:15px; }
+
+  .actions { display:flex; gap:10px; flex-wrap:wrap; margin-bottom:10px; }
+  button, label.file {
+    font:inherit; font-size:15px; cursor:pointer; border-radius:12px;
+    padding:13px 18px; border:1px solid var(--accent-line); background:var(--accent-soft);
+    color:var(--text); transition:background .15s;
+  }
+  button.primary, label.file { background:var(--accent); color:var(--accent-ink); border-color:var(--accent); }
+  button:hover, label.file:hover { filter:brightness(1.05); }
+  button:disabled { opacity:.45; cursor:default; }
+  input[type=file] { display:none; }
+  .status { min-height:22px; color:var(--muted); font-size:14px; margin:6px 2px 0; }
+
+  .results { margin-top:26px; display:none; }
+  .results.show { display:block; }
+  .card { background:var(--panel); border:1px solid var(--border); border-radius:16px; padding:20px; margin-bottom:14px; }
+  .card h2 { margin:0 0 2px; font-size:13px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); font-weight:600; }
+  .card .sub { color:var(--dim); font-size:13px; margin:0 0 14px; }
+
+  .big { font-size:40px; font-weight:600; letter-spacing:-0.02em; }
+  .big .unit { font-size:18px; color:var(--muted); font-weight:400; margin-left:4px; }
+  .bands { display:flex; gap:10px; margin-top:16px; flex-wrap:wrap; }
+  .band { flex:1; min-width:96px; background:var(--panel2); border-radius:12px; padding:12px 14px; }
+  .band .lbl { font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.05em; }
+  .band .val { font-size:22px; font-weight:600; margin-top:2px; }
+  .band .val.none { color:var(--dim); font-weight:400; }
+
+  .pair { display:flex; gap:12px; flex-wrap:wrap; }
+  .pair .card { flex:1; min-width:150px; }
+
+  table { width:100%; border-collapse:collapse; margin-top:4px; }
+  td { padding:9px 0; border-bottom:1px solid var(--border); font-size:16px; }
+  tr:last-child td { border-bottom:none; }
+  td.dist { font-weight:600; }
+  td.dim { color:var(--muted); font-size:14px; text-align:right; }
+
+  .chips { display:flex; gap:8px; flex-wrap:wrap; margin-top:6px; }
+  .chip { background:var(--accent-soft); border:1px solid var(--accent-line); color:var(--text);
+          border-radius:999px; padding:5px 13px; font-size:15px; }
+
+  .notes { list-style:none; padding:0; margin:0; }
+  .notes li { color:var(--muted); font-size:14px; padding:8px 0 8px 18px; position:relative; border-bottom:1px solid var(--border); }
+  .notes li:last-child { border-bottom:none; }
+  .notes li:before { content:""; position:absolute; left:2px; top:15px; width:6px; height:6px; border-radius:50%; background:var(--accent); }
+  .theme { position:absolute; top:20px; right:16px; padding:7px 12px; font-size:13px; border-radius:999px; }
+</style>
+</head>
+<body>
+<button class="theme" id="themeBtn" title="Switch theme">theme</button>
+<div class="wrap">
+  <header>
+    <h1>Room Lens</h1>
+    <p>The space a recording was made in, measured.</p>
+  </header>
+
+  <p class="intro">
+    Drop in a recording, a symphony, a room tone, a clap, anything, and this reads the
+    acoustics out of it. How long the room rings, how much of the sound is the room versus
+    the source, how far the first reflections travel, and the colour the space lends. It only
+    measures. It changes nothing about how the lens crosses works.
+  </p>
+
+  <div class="actions">
+    <label class="file">Choose a recording<input type="file" id="fileIn" accept="audio/*" /></label>
+    <button id="recBtn">Record 15s from mic</button>
+  </div>
+  <div class="status" id="status"></div>
+
+  <div class="results" id="results"></div>
+</div>
+
+<script src="bb-room-lens.js"></script>
+<script>
+(function () {
+  var fileIn = document.getElementById("fileIn");
+  var recBtn = document.getElementById("recBtn");
+  var statusEl = document.getElementById("status");
+  var resultsEl = document.getElementById("results");
+  var themeBtn = document.getElementById("themeBtn");
+
+  // theme toggle: auto -> dark -> light -> auto
+  var themes = ["auto", "dark", "light"], ti = 0;
+  try { var saved = localStorage.getItem("roomlens-theme"); if (saved) ti = Math.max(0, themes.indexOf(saved)); } catch (e) {}
+  function applyTheme() {
+    var t = themes[ti];
+    if (t === "auto") document.documentElement.removeAttribute("data-theme");
+    else document.documentElement.setAttribute("data-theme", t);
+    themeBtn.textContent = t;
+    try { localStorage.setItem("roomlens-theme", t); } catch (e) {}
+  }
+  themeBtn.onclick = function () { ti = (ti + 1) % themes.length; applyTheme(); };
+  applyTheme();
+
+  function setStatus(msg) { statusEl.textContent = msg || ""; }
+  function busy(on) { fileIn.parentElement.style.pointerEvents = on ? "none" : ""; recBtn.disabled = on; }
+
+  function secs(v) { return v == null ? null : v.toFixed(2); }
+
+  function bandCell(label, v) {
+    if (v == null) return '<div class="band"><div class="lbl">' + label + '</div><div class="val none">not enough</div></div>';
+    return '<div class="band"><div class="lbl">' + label + '</div><div class="val">' + secs(v) + '<span style="font-size:13px;color:var(--muted)"> s</span></div></div>';
+  }
+
+  function render(r) {
+    var html = "";
+
+    // Decay
+    var bb = r.rt60.broadband;
+    html += '<div class="card"><h2>Reverberation decay (RT60)</h2>';
+    html += '<p class="sub">How long sound takes to fall 60 dB. Read from ' + r.rt60.decaysUsed + ' moment' + (r.rt60.decaysUsed === 1 ? '' : 's') + ' the sound fell into quiet.</p>';
+    if (bb == null) {
+      html += '<div class="big none" style="color:var(--dim);font-size:24px">No clean decay found</div>';
+    } else {
+      html += '<div class="big">' + secs(bb) + '<span class="unit">seconds</span></div>';
+      html += '<div class="bands">' + bandCell("Low", r.rt60.low) + bandCell("Mid", r.rt60.mid) + bandCell("High", r.rt60.high) + '</div>';
+    }
+    html += '</div>';
+
+    // DRR + C80
+    html += '<div class="pair">';
+    html += '<div class="card"><h2>Direct vs room</h2><p class="sub">Source over reflected energy.</p>';
+    html += '<div class="big">' + (r.directToReverberantDb == null ? '<span style="color:var(--dim);font-size:24px">—</span>' : r.directToReverberantDb + '<span class="unit">dB</span>') + '</div></div>';
+    html += '<div class="card"><h2>Clarity (C80)</h2><p class="sub">Early energy over late.</p>';
+    html += '<div class="big">' + (r.clarityC80Db == null ? '<span style="color:var(--dim);font-size:24px">—</span>' : r.clarityC80Db + '<span class="unit">dB</span>') + '</div></div>';
+    html += '</div>';
+
+    // Reflections
+    html += '<div class="card"><h2>Early reflections</h2>';
+    if (!r.reflections.length) {
+      html += '<p class="sub" style="margin:0">None resolved. This needs a hard attack with quiet before it.</p>';
+    } else {
+      html += '<p class="sub">Each is a surface that far of extra bounce away. Path length, not direction.</p><table>';
+      r.reflections.forEach(function (x) {
+        html += '<tr><td class="dist">' + x.pathFt + ' ft<span style="color:var(--muted);font-weight:400"> &nbsp;(' + x.pathM + ' m)</span></td>' +
+                '<td class="dim">' + x.delayMs + ' ms &nbsp;·&nbsp; ' + x.level + ' dB</td></tr>';
+      });
+      html += '</table>';
+    }
+    html += '</div>';
+
+    // Tone
+    html += '<div class="card"><h2>Tone</h2><p class="sub">The colour of the sound, in the lens vocabulary.</p>';
+    if (r.tone.qualities.length) {
+      html += '<div class="chips">';
+      r.tone.qualities.forEach(function (q) { html += '<span class="chip">' + q + '</span>'; });
+      html += '</div>';
+      if (r.tone.centroidHz) html += '<p class="sub" style="margin:12px 0 0">Energy centred near ' + r.tone.centroidHz + ' Hz.</p>';
+    } else {
+      html += '<p class="sub" style="margin:0">Too quiet to read.</p>';
+    }
+    html += '</div>';
+
+    // Notes
+    if (r.notes && r.notes.length) {
+      html += '<div class="card"><h2>Reading the result honestly</h2><ul class="notes">';
+      r.notes.forEach(function (n) { html += '<li>' + n + '</li>'; });
+      html += '</ul></div>';
+    }
+
+    resultsEl.innerHTML = html;
+    resultsEl.classList.add("show");
+  }
+
+  function run(promise) {
+    busy(true);
+    resultsEl.classList.remove("show");
+    promise.then(function (r) {
+      setStatus("");
+      render(r);
+      busy(false);
+    }).catch(function (e) {
+      setStatus("Could not read that: " + (e && e.message ? e.message : e));
+      busy(false);
+    });
+  }
+
+  fileIn.onchange = function () {
+    var f = fileIn.files && fileIn.files[0];
+    if (!f) return;
+    setStatus("Reading " + f.name + " ...");
+    run(BBRoom.analyzeFile(f));
+  };
+
+  recBtn.onclick = function () {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setStatus("This device has no microphone access in the browser.");
+      return;
+    }
+    run(BBRoom.recordAndAnalyze({
+      seconds: 15,
+      onCountdown: function (n) { setStatus(n > 0 ? "Listening to the room ... " + n + "s" : "Measuring ..."); }
+    }));
+  };
+})();
+</script>
+</body>
+</html>
