@@ -254,6 +254,7 @@
 <script src="bb-artist-lens.js"></script>
 <script src="bb-affect-null.js"></script>
 <script src="bb-audio-lens.js"></script>
+<script src="bb-voice-stream.js"></script>
 <script src="bb-vision.js"></script>
 <script src="bb-gallery.js"></script>
 <script src="bb-texts.js"></script>
@@ -556,6 +557,15 @@
       app: "blue-bonnet",
     });
   }
+
+  // Single-stream voice engine (Deepgram). Its token endpoint lives on the
+  // same worker. If that endpoint isn't set up, conversation falls back to
+  // the browser recognizer automatically, so this is safe to leave on.
+  try {
+    if (typeof BBVoiceStream !== "undefined") {
+      BBVoiceStream.configure({ tokenUrl: PROXY_URL + "/deepgram-token" });
+    }
+  } catch (e) {}
 
   const IDENTITY = `BLUE BONNET — CORE IDENTITY
 
@@ -3405,14 +3415,52 @@ BOUNDARIES
       if (speechTimer) { clearTimeout(speechTimer); speechTimer = null; }
     }
 
+    let voiceSession = null;    // Deepgram single-stream session, when active
     function finishTurn() {
       clearSpeechTimer();
-      try { stopVoiceTexture(); } catch (e) {}
       const said = spoken();
       committed = ""; sessionText = "";
       wantListening = false;
-      try { recognition.stop(); } catch (e) {}
+      if (voiceSession) {
+        try { voiceSession.stop(); } catch (e) {}
+        voiceSession = null;
+        listening = false;
+        micBtn.classList.remove("listening");
+      } else {
+        try { stopVoiceTexture(); } catch (e) {}
+        try { recognition.stop(); } catch (e) {}
+      }
       if (said) sendMessage(said);
+    }
+
+    /* SINGLE-STREAM PATH (Deepgram). One mic stream feeds both the texture
+       analysis and the transcription, so there is no second recognizer to
+       fight over the mic and no words dropped in a restart gap. It reuses the
+       same turn machinery: finals accumulate, interim shows live, and the
+       SAME silence timer decides the turn is done, so it keeps the "room to
+       think" behavior above. Texture feeds the episode exactly as before. */
+    async function startStream() {
+      if (listening || loading || voiceSession) return;
+      wantListening = true; committed = ""; sessionText = "";
+      voiceQualities = [];
+      clearSpeechTimer();
+      listening = true; micBtn.classList.add("listening");
+      voiceSession = await BBVoiceStream.start({
+        onInterim: function (t) { sessionText = t; armSilence(); },
+        onFinal: function (t) { committed = joinOverlap(committed, t); sessionText = ""; armSilence(); },
+        onUtteranceEnd: function () { armSilence(); },
+        onTexture: function (qs) { voiceQualities.push(qs); },
+        onError: function () { /* a socket hiccup; the silence timer still ends the turn */ },
+      });
+    }
+    function stopStream() {
+      if (!voiceSession) return false;
+      try { voiceSession.stop(); } catch (e) {}
+      voiceSession = null;
+      listening = false; wantListening = false;
+      micBtn.classList.remove("listening");
+      clearSpeechTimer();
+      return true;
     }
 
     function armSilence() {
@@ -3463,6 +3511,9 @@ BOUNDARIES
     recognition.__begin = () => { wantListening = true; committed = ""; sessionText = ""; clearSpeechTimer(); };
     recognition.__finish = () => { finishTurn(); };
     recognition.__pending = () => spoken();
+    recognition.__startStream = () => startStream();
+    recognition.__stopStream = () => stopStream();
+    recognition.__streamAvailable = () => (typeof BBVoiceStream !== "undefined" && BBVoiceStream.available());
   } else {
     micBtn.style.display = "none";
     voiceToggle.style.display = "none";
@@ -3529,8 +3580,19 @@ BOUNDARIES
   }
   try { window.__bbVoiceTexture = voiceTexture; } catch (e) {}
 
+  let streamFailed = false;
   function startListening() {
     if (!recognition || listening || loading) return;
+    // Prefer the single-stream engine; fall back to the browser recognizer
+    // if it isn't configured or has failed once this session.
+    if (!streamFailed && recognition.__streamAvailable && recognition.__streamAvailable()) {
+      recognition.__startStream().catch(function () {
+        streamFailed = true;
+        if (recognition.__stopStream) recognition.__stopStream();
+        startListening();   // retry down the browser-recognizer path
+      });
+      return;
+    }
     if (recognition.__begin) recognition.__begin();
     startVoiceTexture();
     try { recognition.start(); } catch (e) {}
@@ -3749,7 +3811,9 @@ BOUNDARIES
       speak("Conversation mode is on. Go ahead, I'm listening.", () => startListening());
     } else {
       if (synth) synth.cancel();
-      if (listening && recognition) recognition.stop();
+      if (!(recognition && recognition.__stopStream && recognition.__stopStream())) {
+        if (listening && recognition) recognition.stop();
+      }
     }
   };
 
