@@ -43,6 +43,7 @@
   button:hover, label.file:hover { filter:brightness(1.05); }
   button:disabled { opacity:.45; cursor:default; }
   input[type=file] { display:none; }
+  .hint { color:var(--dim); font-size:13px; margin:12px 2px 0; }
   .status { min-height:22px; color:var(--muted); font-size:14px; margin:6px 2px 0; }
 
   .results { margin-top:26px; display:none; }
@@ -97,7 +98,9 @@
   <div class="actions">
     <label class="file">Choose a recording<input type="file" id="fileIn" accept="audio/*" /></label>
     <button id="recBtn">Record 15s from mic</button>
+    <button id="tabBtn">Capture a tab</button>
   </div>
+  <p class="hint" id="hint">Mic reads the room you're in. A tab or file reads the room baked into the recording, the studio or hall it was made in.</p>
   <div class="status" id="status"></div>
 
   <div class="results" id="results"></div>
@@ -108,6 +111,7 @@
 (function () {
   var fileIn = document.getElementById("fileIn");
   var recBtn = document.getElementById("recBtn");
+  var tabBtn = document.getElementById("tabBtn");
   var statusEl = document.getElementById("status");
   var resultsEl = document.getElementById("results");
   var themeBtn = document.getElementById("themeBtn");
@@ -126,7 +130,7 @@
   applyTheme();
 
   function setStatus(msg) { statusEl.textContent = msg || ""; }
-  function busy(on) { fileIn.parentElement.style.pointerEvents = on ? "none" : ""; recBtn.disabled = on; }
+  function busy(on) { fileIn.parentElement.style.pointerEvents = on ? "none" : ""; recBtn.disabled = on; tabBtn.disabled = on; }
 
   function secs(v) { return v == null ? null : v.toFixed(2); }
 
@@ -223,6 +227,23 @@
     run(BBRoom.recordAndAnalyze({
       seconds: 15,
       onCountdown: function (n) { setStatus(n > 0 ? "Listening to the room ... " + n + "s" : "Measuring ..."); }
+    }));
+  };
+
+  // Tab capture is desktop Chrome and Edge only. On anything else, show why.
+  if (!BBRoom.tabCaptureAvailable()) {
+    tabBtn.disabled = true;
+    tabBtn.title = "Tab capture works on desktop Chrome or Edge";
+  }
+  tabBtn.onclick = function () {
+    if (!BBRoom.tabCaptureAvailable()) {
+      setStatus("Capturing a tab works on desktop Chrome or Edge. On a phone, use a recording or the mic.");
+      return;
+    }
+    setStatus("Pick the tab playing music, and turn on Share tab audio.");
+    run(BBRoom.recordTabAndAnalyze({
+      seconds: 20,
+      onCountdown: function (n) { setStatus(n > 0 ? "Capturing the track ... " + n + "s" : "Measuring ..."); }
     }));
   };
 })();

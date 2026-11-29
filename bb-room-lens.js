@@ -408,31 +408,71 @@
     return file.arrayBuffer().then(decode).then(function (buf) { return analyzeBuffer(buf, opts); });
   }
 
-  function recordAndAnalyze(opts) {
+  // Record one stream for N seconds, then analyze. Shared by the mic and the
+  // tab-capture paths. Any video track (display capture always carries one) is
+  // dropped; only the audio is kept and measured.
+  function recordStream(stream, opts) {
     opts = opts || {};
     var seconds = opts.seconds || 15;
+    return new Promise(function (resolve, reject) {
+      var audioTracks = stream.getAudioTracks();
+      if (!audioTracks.length) {
+        stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
+        reject(new Error("no audio in the shared source"));
+        return;
+      }
+      stream.getVideoTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
+      var audioStream = new MediaStream(audioTracks);
+      var chunks = [];
+      var mr;
+      try { mr = new MediaRecorder(audioStream); }
+      catch (e) { stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e2) {} }); reject(e); return; }
+      var done = false;
+      function stopRec() { if (!done && mr.state !== "inactive") { try { mr.stop(); } catch (e) {} } }
+      mr.ondataavailable = function (ev) { if (ev.data && ev.data.size) chunks.push(ev.data); };
+      mr.onstop = function () {
+        done = true;
+        stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
+        var blob = new Blob(chunks, { type: mr.mimeType || "audio/webm" });
+        analyzeFile(blob, opts).then(resolve, reject);
+      };
+      // If the user ends the share early, finish with what we captured.
+      audioTracks[0].addEventListener("ended", stopRec);
+      mr.start();
+      var left = seconds;
+      if (opts.onCountdown) opts.onCountdown(left);
+      var iv = setInterval(function () {
+        left--; if (opts.onCountdown) opts.onCountdown(left);
+        if (left <= 0) { clearInterval(iv); stopRec(); }
+      }, 1000);
+    });
+  }
+
+  function recordAndAnalyze(opts) {
+    opts = opts || {};
     return navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+    }).then(function (stream) { return recordStream(stream, opts); });
+  }
+
+  // Capture a tab or app (Spotify, YouTube) and read the room baked into that
+  // recording. Desktop Chrome and Edge only. getDisplayMedia needs a video
+  // request to offer audio, so we ask for both and keep only the audio.
+  function tabCaptureAvailable() {
+    return !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
+  }
+  function recordTabAndAnalyze(opts) {
+    opts = opts || {};
+    if (!tabCaptureAvailable()) return Promise.reject(new Error("tab capture needs desktop Chrome or Edge"));
+    return navigator.mediaDevices.getDisplayMedia({
+      video: true,
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
     }).then(function (stream) {
-      return new Promise(function (resolve, reject) {
-        var chunks = [];
-        var mr;
-        try { mr = new MediaRecorder(stream); }
-        catch (e) { stream.getTracks().forEach(function (t) { t.stop(); }); reject(e); return; }
-        mr.ondataavailable = function (ev) { if (ev.data && ev.data.size) chunks.push(ev.data); };
-        mr.onstop = function () {
-          stream.getTracks().forEach(function (t) { t.stop(); });
-          var blob = new Blob(chunks, { type: mr.mimeType || "audio/webm" });
-          analyzeFile(blob, opts).then(resolve, reject);
-        };
-        mr.start();
-        var left = seconds;
-        if (opts.onCountdown) opts.onCountdown(left);
-        var iv = setInterval(function () {
-          left--; if (opts.onCountdown) opts.onCountdown(left);
-          if (left <= 0) { clearInterval(iv); try { mr.stop(); } catch (e) {} }
-        }, 1000);
-      });
+      if (!stream.getAudioTracks().length) {
+        stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
+        throw new Error("No tab audio was shared. In the picker choose a Tab, then turn on Share tab audio.");
+      }
+      return recordStream(stream, opts);
     });
   }
 
@@ -440,6 +480,8 @@
     analyzeFile: analyzeFile,
     analyzeBuffer: analyzeBuffer,
     recordAndAnalyze: recordAndAnalyze,
+    recordTabAndAnalyze: recordTabAndAnalyze,
+    tabCaptureAvailable: tabCaptureAvailable,
     speedOfSound: C_MS
   };
 })(typeof window !== "undefined" ? window : globalThis);
