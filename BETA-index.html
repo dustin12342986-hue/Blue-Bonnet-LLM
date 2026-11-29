@@ -558,12 +558,13 @@
     });
   }
 
-  // Single-stream voice engine (Deepgram). Its token endpoint lives on the
-  // same worker. If that endpoint isn't set up, conversation falls back to
-  // the browser recognizer automatically, so this is safe to leave on.
+  // Single-stream voice engine (Deepgram). The token is minted by a dedicated
+  // worker. If it isn't reachable, conversation falls back to the browser
+  // recognizer automatically, so this is safe to leave on.
+  const DEEPGRAM_TOKEN_URL = "https://tiny-mountain-3e02.dustin12342986.workers.dev";
   try {
     if (typeof BBVoiceStream !== "undefined") {
-      BBVoiceStream.configure({ tokenUrl: PROXY_URL + "/deepgram-token" });
+      BBVoiceStream.configure({ tokenUrl: DEEPGRAM_TOKEN_URL });
     }
   } catch (e) {}
 
