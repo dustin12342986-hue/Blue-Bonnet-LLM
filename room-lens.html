@@ -230,14 +230,12 @@
     }));
   };
 
-  // Tab capture is desktop Chrome and Edge only. On anything else, show why.
-  if (!BBRoom.tabCaptureAvailable()) {
-    tabBtn.disabled = true;
-    tabBtn.title = "Tab capture works on desktop Chrome or Edge";
-  }
+  // Tab capture is desktop Chrome and Edge only. Rather than grey the button
+  // out (which says nothing on a phone, where there's no tooltip), leave it
+  // tappable and explain on tap.
   tabBtn.onclick = function () {
     if (!BBRoom.tabCaptureAvailable()) {
-      setStatus("Capturing a tab works on desktop Chrome or Edge. On a phone, use a recording or the mic.");
+      setStatus("Capturing a tab works only in desktop Chrome or Edge. On a phone no browser can do it, so use a recording or the mic. To read a track's room, capture it from your Mac in Chrome.");
       return;
     }
     setStatus("Pick the tab playing music, and turn on Share tab audio.");
