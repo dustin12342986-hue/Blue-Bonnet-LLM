@@ -122,7 +122,7 @@
   // every phrase and chord, sitting on top of applause and reverb.
   function decayRuns(db, hopMs) {
     var N = db.length, runs = [];
-    var minFrames = Math.max(6, Math.round(160 / hopMs));
+    var minFrames = Math.max(5, Math.round(120 / hopMs));
     var k = 1;
     while (k < N - 1) {
       if (db[k] >= db[k - 1] && db[k] > db[k + 1]) {
@@ -139,30 +139,31 @@
     return runs;
   }
 
-  // RT60 from one run. Skip the first 5 dB (the direct sound dying, steeper
-  // than the room), then fit the straight reverberant tail down to -25 dB or
-  // the run's end. Only a genuinely straight fall is trusted, so a wobble of
-  // overlapping sounds is thrown out rather than guessed.
+  // RT60 from one run. Skip the first few dB (the direct sound dying, steeper
+  // than the room), then fit the reverberant tail down to -25 dB or the run's
+  // end. Returns a number, or a short reason it couldn't, so the caller can
+  // report why nothing qualified instead of just going silent. Real decays
+  // wobble, so the straightness bar is set for real sound, not lab tones.
   function rt60FromRun(db, i0, i1, hopMs) {
     var top = db[i0], s = -1, e = -1;
-    for (var k = i0; k <= i1; k++) { if (s < 0 && db[k] <= top - 5) { s = k; break; } }
-    if (s < 0) return null;
+    for (var k = i0; k <= i1; k++) { if (s < 0 && db[k] <= top - 4) { s = k; break; } }
+    if (s < 0) return "shallow";
     var lo = top - 25;
     for (var k = s; k <= i1; k++) { if (db[k] <= lo) { e = k; break; } }
     if (e < 0) e = i1;
-    if (e - s < 4) return null;
-    if (db[s] - db[e] < 8) return null;             // needs real fall to fit
+    if (e - s < 4) return "brief";
+    if (db[s] - db[e] < 6) return "smallDrop";       // didn't fall far enough
     var n = e - s + 1, sx = 0, sy = 0, sxx = 0, sxy = 0, syy = 0;
     for (var k = s; k <= e; k++) {
       var t = (k - s) * hopMs / 1000, y = db[k];
       sx += t; sy += y; sxx += t * t; sxy += t * y; syy += y * y;
     }
     var den = n * sxx - sx * sx;
-    if (Math.abs(den) < 1e-12) return null;
+    if (Math.abs(den) < 1e-12) return "flat";
     var slope = (n * sxy - sx * sy) / den;
-    if (slope >= -1) return null;
+    if (slope >= -1) return "flat";
     var r = (n * sxy - sx * sy) / Math.sqrt(Math.max(den, 1e-12) * Math.max(n * syy - sy * sy, 1e-12));
-    if (r * r < 0.85) return null;                  // not straight enough
+    if (r * r < 0.72) return "wobbly";               // not straight enough to trust
     return -60 / slope;
   }
 
@@ -184,12 +185,15 @@
       sm[i] = (a + db[i] + b) / 3;
     }
     var runs = decayRuns(sm, fe.hopMs);
-    var vals = [];
+    var vals = [], rejects = {};
     for (var i = 0; i < runs.length; i++) {
       var r = rt60FromRun(sm, runs[i][0], runs[i][1], fe.hopMs);
-      if (r && r > 0.1 && r < 6) vals.push(r);
+      if (typeof r === "number") {
+        if (r > 0.1 && r < 6) vals.push(r);
+        else rejects.range = (rejects.range || 0) + 1;
+      } else rejects[r] = (rejects[r] || 0) + 1;
     }
-    return { rt60: median(vals), decays: vals.length };
+    return { rt60: median(vals), decays: vals.length, candidates: runs.length, rejects: rejects };
   }
 
   // ---- transient-based quasi impulse response ----------------------------
@@ -369,7 +373,21 @@
       var mid = rt60Band(x, sr, "mid");
       var high = rt60Band(x, sr, "high");
       var totalDecays = broad.decays;
-      if (totalDecays === 0) notes.push("No decay slopes stood out. The clip may be very short, very quiet, or heavily compressed so the tails never fall cleanly. A longer stretch, or the moments after loud passages, usually gives it something to read.");
+      if (totalDecays === 0) {
+        var reasonText = {
+          shallow: "too shallow to fit", brief: "too brief",
+          smallDrop: "didn't fall far enough before the next sound covered them",
+          flat: "not actually falling", wobbly: "too wobbly to trust",
+          range: "gave implausible times"
+        };
+        var rej = broad.rejects || {}, top = null, topN = 0;
+        for (var rk in rej) { if (rej[rk] > topN) { topN = rej[rk]; top = rk; } }
+        if (broad.candidates > 0 && top) {
+          notes.push("Found " + broad.candidates + " falling passage" + (broad.candidates === 1 ? "" : "s") + ", but none qualified. Most were " + (reasonText[top] || top) + ". Likely the source is compressed or limited (streaming and broadcast flatten the tails), or the room is very dead. A rawer or more dynamic recording reads better.");
+        } else {
+          notes.push("No falling passages at all. The clip is probably near-constant in level, very short, or very quiet. A recording with dynamics, loud passages that ease off, is what it needs.");
+        }
+      }
       else if (totalDecays < 3) notes.push("Only " + totalDecays + " usable decay" + (totalDecays === 1 ? "" : "s") + " found, so the decay numbers are a rough read. A longer clip with more phrase endings would tighten them.");
       else notes.push("Decay read from " + totalDecays + " falling passages across the clip, no silence required, which is how a live hall recording is measured.");
 
