@@ -328,6 +328,67 @@
     };
   }
 
+  // ---- passive reflection map (the crowd as sonar) ----------------------
+  // Pull the room's reflections from the WHOLE recording by autocorrelation,
+  // the ambient-noise / passive-imaging method. Broadband content, a crowd,
+  // air, noise, is the probe. One-bit normalize to tame loud events, whiten
+  // each window to suppress the source's own colour and tonal peaks,
+  // autocorrelate, and average over the whole clip. Fixed room reflections
+  // reinforce across windows while the ever-changing music averages away.
+  // The louder the diffuse sound, the cleaner the map, opposite of the decay.
+  // Delays are extra path length, not direction, and weak peaks can be echoes
+  // of echoes rather than surfaces.
+  function passiveReflections(x, sr) {
+    var win = 4096, FFTN = 8192;
+    var maxLag = Math.min(FFTN - 1, Math.round(0.06 * sr));
+    if (x.length < win * 4) return [];
+    var xb = new Float32Array(x.length);
+    for (var i = 0; i < x.length; i++) xb[i] = x[i] > 0 ? 1 : (x[i] < 0 ? -1 : 0);
+    var acc = new Float64Array(maxLag + 1), wins = 0;
+    var maxWindows = 700, hop = win;
+    var total = Math.floor((x.length - win) / hop);
+    if (total > maxWindows) hop = Math.floor((x.length - win) / maxWindows);
+    var W = 24;
+    for (var start = 0; start + win <= x.length; start += hop) {
+      var re = new Float64Array(FFTN), im = new Float64Array(FFTN);
+      for (var n = 0; n < win; n++) re[n] = xb[start + n];
+      fft(re, im);
+      var mag = new Float64Array(FFTN);
+      for (var k = 0; k < FFTN; k++) mag[k] = re[k] * re[k] + im[k] * im[k];
+      // partial whitening: divide power by its box-smoothed self (prefix sum)
+      var pre = new Float64Array(FFTN + 1);
+      for (var k = 0; k < FFTN; k++) pre[k + 1] = pre[k] + mag[k];
+      for (var k = 0; k < FFTN; k++) {
+        var a = Math.max(0, k - W), b = Math.min(FFTN, k + W + 1);
+        var smooth = (pre[b] - pre[a]) / (b - a);
+        mag[k] = mag[k] / (smooth + 1e-9);
+      }
+      // autocorrelation = transform of the (whitened) power spectrum
+      var r2 = Float64Array.from(mag), i2 = new Float64Array(FFTN);
+      fft(r2, i2);
+      for (var k = 0; k <= maxLag; k++) acc[k] += r2[k] / FFTN;
+      wins++;
+      if (wins >= maxWindows + 2) break;
+    }
+    if (wins === 0) return [];
+    var z = acc[0] || 1;
+    for (var k = 0; k <= maxLag; k++) acc[k] /= z;
+    var peaks = [], lo = Math.round(0.003 * sr);
+    for (var k = lo + 1; k < maxLag - 1; k++) {
+      if (acc[k] > acc[k - 1] && acc[k] >= acc[k + 1] && acc[k] > 0.02) {
+        var delayMs = k / sr * 1000;
+        peaks.push({
+          delayMs: +delayMs.toFixed(1),
+          pathFt: +(delayMs * FT_PER_MS).toFixed(1),
+          pathM: +(delayMs * M_PER_MS).toFixed(2),
+          strength: +acc[k].toFixed(3)
+        });
+      }
+    }
+    peaks.sort(function (a, b) { return b.strength - a.strength; });
+    return peaks.slice(0, 6).sort(function (a, b) { return a.delayMs - b.delayMs; });
+  }
+
   // ---- tone, spoken in the lens vocabulary -------------------------------
   // Offline FFT so we don't have to play the clip in real time. The threshold
   // constants mirror the audio texture lens so the words line up.
@@ -482,6 +543,12 @@
       var tone = toneWords(x, sr);
       notes.push("Tone is the overall colour of the recording, room and source together. Pure room colour would need the decay tails alone, which is a later pass.");
 
+      // Passive reflection map, from the whole recording. The part of the room
+      // a crowd can't hide: its geometry. Skipped for an IR (its own reflection
+      // panel is already clean).
+      var passive = opts.impulse ? [] : passiveReflections(x, sr);
+      if (passive.length) notes.push("The passive map reads the room's reflections from the whole recording by autocorrelation, using the crowd and ambient sound as the probe. More diffuse sound sharpens it. The distances are extra path length, not direction, and the weaker peaks can be echoes of echoes rather than surfaces.");
+
       resolve({
         sampleRate: sr,
         durationSec: +(buf.length / sr).toFixed(1),
@@ -495,6 +562,7 @@
         clarityC80Db: tr.found ? tr.c80Db : null,
         reflections: tr.found ? tr.reflections : [],
         transientContrast: tr.found ? tr.contrast : null,
+        passiveReflections: passive,
         tone: tone,
         speedOfSound: C_MS,
         notes: notes

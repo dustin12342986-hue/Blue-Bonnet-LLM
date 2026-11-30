@@ -195,6 +195,17 @@
     }
     html += '</div>';
 
+    // Passive reflection map (the crowd as sonar)
+    if (r.passiveReflections && r.passiveReflections.length) {
+      html += '<div class="card"><h2>Passive reflection map</h2>';
+      html += '<p class="sub">The room\'s reflections pulled from the whole recording by autocorrelation, with the crowd and ambient sound as the probe. Path length, not direction.</p><table>';
+      r.passiveReflections.forEach(function (x) {
+        html += '<tr><td class="dist">' + x.pathFt + ' ft<span style="color:var(--muted);font-weight:400"> &nbsp;(' + x.pathM + ' m)</span></td>' +
+                '<td class="dim">' + x.delayMs + ' ms &nbsp;·&nbsp; strength ' + x.strength + '</td></tr>';
+      });
+      html += '</table></div>';
+    }
+
     // Tone
     html += '<div class="card"><h2>Tone</h2><p class="sub">The colour of the sound, in the lens vocabulary.</p>';
     if (r.tone.qualities.length) {
