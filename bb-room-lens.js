@@ -411,12 +411,15 @@
     return file.arrayBuffer().then(decode).then(function (buf) { return analyzeBuffer(buf, opts); });
   }
 
-  // Record one stream for N seconds, then analyze. Shared by the mic and the
-  // tab-capture paths. Any video track (display capture always carries one) is
-  // dropped; only the audio is kept and measured.
+  // Record one stream, then analyze. Shared by the mic and tab-capture paths.
+  // Any video track (display capture always carries one) is dropped; only the
+  // audio is kept. Two modes: a fixed number of seconds, or manual stop, where
+  // it runs until opts.register's stop function is called (or the safety cap).
+  // A longer capture gives more decays to average, so a steadier reading.
   function recordStream(stream, opts) {
     opts = opts || {};
-    var seconds = opts.seconds || 15;
+    var manual = !!opts.manualStop;
+    var maxSeconds = opts.maxSeconds || (manual ? 600 : (opts.seconds || 15));
     return new Promise(function (resolve, reject) {
       var audioTracks = stream.getAudioTracks();
       if (!audioTracks.length) {
@@ -430,24 +433,30 @@
       var mr;
       try { mr = new MediaRecorder(audioStream); }
       catch (e) { stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e2) {} }); reject(e); return; }
-      var done = false;
-      function stopRec() { if (!done && mr.state !== "inactive") { try { mr.stop(); } catch (e) {} } }
+      var done = false, iv = null;
+      function clearTimer() { if (iv) { clearInterval(iv); iv = null; } }
+      function stopRec() { clearTimer(); if (!done && mr.state !== "inactive") { try { mr.stop(); } catch (e) {} } }
       mr.ondataavailable = function (ev) { if (ev.data && ev.data.size) chunks.push(ev.data); };
       mr.onstop = function () {
-        done = true;
+        done = true; clearTimer();
         stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
         var blob = new Blob(chunks, { type: mr.mimeType || "audio/webm" });
         analyzeFile(blob, opts).then(resolve, reject);
       };
       // If the user ends the share early, finish with what we captured.
       audioTracks[0].addEventListener("ended", stopRec);
+      // Hand the caller a way to stop a manual capture on demand.
+      if (opts.register) try { opts.register(stopRec); } catch (e) {}
       mr.start();
-      var left = seconds;
-      if (opts.onCountdown) opts.onCountdown(left);
-      var iv = setInterval(function () {
-        left--; if (opts.onCountdown) opts.onCountdown(left);
-        if (left <= 0) { clearInterval(iv); stopRec(); }
-      }, 1000);
+      var started = Date.now();
+      if (opts.onElapsed) opts.onElapsed(0);
+      if (!manual && opts.onCountdown) opts.onCountdown(opts.seconds || 15);
+      iv = setInterval(function () {
+        var el = (Date.now() - started) / 1000;
+        if (opts.onElapsed) opts.onElapsed(Math.floor(el));
+        if (!manual && opts.onCountdown) opts.onCountdown(Math.max(0, Math.ceil((opts.seconds || 15) - el)));
+        if (el >= maxSeconds) stopRec();
+      }, 500);
     });
   }
 
