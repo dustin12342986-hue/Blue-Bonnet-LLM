@@ -196,6 +196,42 @@
     return { rt60: median(vals), decays: vals.length, candidates: runs.length, rejects: rejects };
   }
 
+  // RT60 from a true impulse response: one onset, then a clean decay. This is
+  // the standard method, Schroeder backward integration of the whole tail from
+  // the peak, fit over -5 to -35 dB (T30), falling back to shorter spans. No
+  // note releases to confuse, so it reads the room directly. Also returns the
+  // dynamic range, how far the decay falls before the noise floor, which is how
+  // we judge whether the file really is a clean IR.
+  function rt60IR(x, sr, kind) {
+    var filtered = kind === "broadband" ? x : band(x, sr, kind);
+    var fe = frameEnergy(filtered, sr, 5);
+    var e = fe.e, N = e.length;
+    var pk = 0, pi = 0;
+    for (var i = 0; i < N; i++) if (e[i] > pk) { pk = e[i]; pi = i; }
+    if (pk <= 0) return { rt60: null, dr: 0 };
+    var M = N - pi;
+    if (M < 8) return { rt60: null, dr: 0 };
+    var edc = new Float64Array(M), acc = 0;
+    for (var j = M - 1; j >= 0; j--) { acc += e[pi + j]; edc[j] = acc; }
+    if (edc[0] <= 0) return { rt60: null, dr: 0 };
+    var ref = edc[0], db = new Float64Array(M);
+    for (var k = 0; k < M; k++) db[k] = 10 * Math.log10(Math.max(edc[k] / ref, 1e-12));
+    var dr = -db[M - 1];   // how far the energy-decay curve falls overall
+    function fit(lo) {
+      var s = -1, en = -1;
+      for (var k = 0; k < M; k++) { if (s < 0 && db[k] <= -5) s = k; if (db[k] <= lo) { en = k; break; } }
+      if (s < 0 || en < 0 || en - s < 4) return null;
+      var n = en - s + 1, sx = 0, sy = 0, sxx = 0, sxy = 0;
+      for (var k = s; k <= en; k++) { var t = (k - s) * fe.hopMs / 1000; sx += t; sy += db[k]; sxx += t * t; sxy += t * db[k]; }
+      var den = n * sxx - sx * sx;
+      if (Math.abs(den) < 1e-12) return null;
+      var slope = (n * sxy - sx * sy) / den;
+      if (slope >= -1) return null;
+      return -60 / slope;
+    }
+    return { rt60: fit(-35) || fit(-25) || fit(-20), dr: dr };
+  }
+
   // ---- transient-based quasi impulse response ----------------------------
 
   // Pick the cleanest attack: a strong peak with a quiet run-up, so the
@@ -368,16 +404,8 @@
       var x = downmix(buf);
       var notes = [];
 
-      var broad = rt60Band(x, sr, "broadband");
-      var low = rt60Band(x, sr, "low");
-      var mid = rt60Band(x, sr, "mid");
-      var high = rt60Band(x, sr, "high");
-      var totalDecays = broad.decays;
-
-      // Confidence. A real room decays low >= mid >= high, and a steady read
-      // needs enough decays to average. When the bands fall out of that order,
-      // slow sustained notes are being counted as room decay, so the number is
-      // the players, not the hall. The reading says so rather than looking sure.
+      // A real room decays low >= mid >= high. When the bands fall out of that
+      // order, slow sustained notes are being counted as room decay.
       function monotone(lo, md, hi) {
         if (lo == null || md == null || hi == null) return null;
         if (md > lo * 1.15) return false;
@@ -385,33 +413,64 @@
         if (hi > lo * 1.15) return false;
         return true;
       }
-      var mono = monotone(low.rt60, mid.rt60, high.rt60);
-      var confReasons = [], confLevel;
-      if (totalDecays === 0) confLevel = "none";
-      else {
-        if (totalDecays < 15) confReasons.push("only " + totalDecays + " decay" + (totalDecays === 1 ? "" : "s") + " found, too few to average reliably");
-        if (mono === false) confReasons.push("the frequency bands aren't in room order (low should ring longest), so sustained or legato notes are likely being read as the room rather than the hall");
-        if (totalDecays >= 30 && mono) confLevel = "solid";
-        else if (totalDecays >= 15 && mono !== false) confLevel = "fair";
-        else confLevel = "unreliable";
-      }
-      if (totalDecays === 0) {
-        var reasonText = {
-          shallow: "too shallow to fit", brief: "too brief",
-          smallDrop: "didn't fall far enough before the next sound covered them",
-          flat: "not actually falling", wobbly: "too wobbly to trust",
-          range: "gave implausible times"
-        };
-        var rej = broad.rejects || {}, top = null, topN = 0;
-        for (var rk in rej) { if (rej[rk] > topN) { topN = rej[rk]; top = rk; } }
-        if (broad.candidates > 0 && top) {
-          notes.push("Found " + broad.candidates + " falling passage" + (broad.candidates === 1 ? "" : "s") + ", but none qualified. Most were " + (reasonText[top] || top) + ". Likely the source is compressed or limited (streaming and broadcast flatten the tails), or the room is very dead. A rawer or more dynamic recording reads better.");
+
+      var broad, low, mid, high, totalDecays, mono, confReasons = [], confLevel;
+
+      if (opts.impulse) {
+        // Treat the file as an impulse response: the single decay IS the
+        // measurement, so the count-based confidence doesn't apply. Confidence
+        // comes from how far the decay falls (its dynamic range) instead.
+        var bB = rt60IR(x, sr, "broadband"), loB = rt60IR(x, sr, "low"),
+            mdB = rt60IR(x, sr, "mid"), hiB = rt60IR(x, sr, "high");
+        broad = { rt60: bB.rt60, decays: bB.rt60 != null ? 1 : 0 };
+        low = { rt60: loB.rt60 }; mid = { rt60: mdB.rt60 }; high = { rt60: hiB.rt60 };
+        totalDecays = broad.decays;
+        mono = monotone(low.rt60, mid.rt60, high.rt60);
+        if (bB.rt60 == null) {
+          confLevel = "none";
+          notes.push("This file doesn't read as an impulse response. An IR is a single sharp onset followed by a clean decay into silence. If it's a music recording, use the normal path instead.");
         } else {
-          notes.push("No falling passages at all. The clip is probably near-constant in level, very short, or very quiet. A recording with dynamics, loud passages that ease off, is what it needs.");
+          var dr = bB.dr || 0;
+          if (dr < 30) confReasons.push("the decay spans only about " + Math.round(dr) + " dB before the noise floor, so the tail is short or noisy");
+          if (mono === false) confReasons.push("the bands aren't in room order, unusual for a real impulse response");
+          if (dr >= 40 && mono !== false) confLevel = "solid";
+          else if (dr >= 25) confLevel = "fair";
+          else confLevel = "unreliable";
+          notes.push("Measured as an impulse response, Schroeder integration of the single decay, the standard RT60 method. No note releases to confuse, so this reads the room directly. The decay spans about " + Math.round(dr) + " dB.");
         }
+      } else {
+        broad = rt60Band(x, sr, "broadband");
+        low = rt60Band(x, sr, "low");
+        mid = rt60Band(x, sr, "mid");
+        high = rt60Band(x, sr, "high");
+        totalDecays = broad.decays;
+        mono = monotone(low.rt60, mid.rt60, high.rt60);
+        if (totalDecays === 0) confLevel = "none";
+        else {
+          if (totalDecays < 15) confReasons.push("only " + totalDecays + " decay" + (totalDecays === 1 ? "" : "s") + " found, too few to average reliably");
+          if (mono === false) confReasons.push("the frequency bands aren't in room order (low should ring longest), so sustained or legato notes are likely being read as the room rather than the hall");
+          if (totalDecays >= 30 && mono) confLevel = "solid";
+          else if (totalDecays >= 15 && mono !== false) confLevel = "fair";
+          else confLevel = "unreliable";
+        }
+        if (totalDecays === 0) {
+          var reasonText = {
+            shallow: "too shallow to fit", brief: "too brief",
+            smallDrop: "didn't fall far enough before the next sound covered them",
+            flat: "not actually falling", wobbly: "too wobbly to trust",
+            range: "gave implausible times"
+          };
+          var rej = broad.rejects || {}, top = null, topN = 0;
+          for (var rk in rej) { if (rej[rk] > topN) { topN = rej[rk]; top = rk; } }
+          if (broad.candidates > 0 && top) {
+            notes.push("Found " + broad.candidates + " falling passage" + (broad.candidates === 1 ? "" : "s") + ", but none qualified. Most were " + (reasonText[top] || top) + ". Likely the source is compressed or limited (streaming and broadcast flatten the tails), or the room is very dead. A rawer or more dynamic recording reads better.");
+          } else {
+            notes.push("No falling passages at all. The clip is probably near-constant in level, very short, or very quiet. A recording with dynamics, loud passages that ease off, is what it needs.");
+          }
+        }
+        else if (totalDecays < 3) notes.push("Only " + totalDecays + " usable decay" + (totalDecays === 1 ? "" : "s") + " found, so the decay numbers are a rough read. A longer clip with more phrase endings would tighten them.");
+        else notes.push("Decay read from " + totalDecays + " falling passages across the clip, no silence required, which is how a live hall recording is measured.");
       }
-      else if (totalDecays < 3) notes.push("Only " + totalDecays + " usable decay" + (totalDecays === 1 ? "" : "s") + " found, so the decay numbers are a rough read. A longer clip with more phrase endings would tighten them.");
-      else notes.push("Decay read from " + totalDecays + " falling passages across the clip, no silence required, which is how a live hall recording is measured.");
 
       if (confLevel === "unreliable") notes.push("Decay confidence is low: " + confReasons.join("; ") + ". Treat the decay numbers as a guess, not a measurement. A longer clip with crisp, detached endings reads far better than sustained or legato material.");
       else if (confLevel === "fair" && confReasons.length) notes.push("Decay confidence is fair: " + confReasons.join("; ") + ".");
@@ -454,6 +513,14 @@
 
   function analyzeFile(file, opts) {
     return file.arrayBuffer().then(decode).then(function (buf) { return analyzeBuffer(buf, opts); });
+  }
+
+  // Analyze a file as a measured impulse response (a hall IR, a balloon pop,
+  // a starter pistol). The decisive ground-truth test, no mics or mix to
+  // confound it.
+  function analyzeIR(file, opts) {
+    opts = opts || {}; opts.impulse = true;
+    return analyzeFile(file, opts);
   }
 
   // Record one stream, then analyze. Shared by the mic and tab-capture paths.
@@ -535,6 +602,7 @@
 
   g.BBRoom = {
     analyzeFile: analyzeFile,
+    analyzeIR: analyzeIR,
     analyzeBuffer: analyzeBuffer,
     recordAndAnalyze: recordAndAnalyze,
     recordTabAndAnalyze: recordTabAndAnalyze,

@@ -40,6 +40,7 @@
     color:var(--text); transition:background .15s;
   }
   button.primary, label.file { background:var(--accent); color:var(--accent-ink); border-color:var(--accent); }
+  label.ir { background:var(--accent-soft); color:var(--text); border-color:var(--accent-line); }
   button:hover, label.file:hover { filter:brightness(1.05); }
   button:disabled { opacity:.45; cursor:default; }
   input[type=file] { display:none; }
@@ -104,6 +105,7 @@
     <label class="file">Choose a recording<input type="file" id="fileIn" accept="audio/*" /></label>
     <button id="recBtn">Record from mic</button>
     <button id="tabBtn">Capture a tab</button>
+    <label class="file ir">Impulse response<input type="file" id="irIn" accept="audio/*" /></label>
   </div>
   <p class="hint" id="hint">Mic reads the room you're in. A tab or file reads the room baked into the recording, the studio or hall it was made in.</p>
   <div class="status" id="status"></div>
@@ -115,6 +117,7 @@
 <script>
 (function () {
   var fileIn = document.getElementById("fileIn");
+  var irIn = document.getElementById("irIn");
   var recBtn = document.getElementById("recBtn");
   var tabBtn = document.getElementById("tabBtn");
   var statusEl = document.getElementById("status");
@@ -135,7 +138,12 @@
   applyTheme();
 
   function setStatus(msg) { statusEl.textContent = msg || ""; }
-  function busy(on) { fileIn.parentElement.style.pointerEvents = on ? "none" : ""; recBtn.disabled = on; tabBtn.disabled = on; }
+  function busy(on) {
+    var pe = on ? "none" : "";
+    fileIn.parentElement.style.pointerEvents = pe;
+    irIn.parentElement.style.pointerEvents = pe;
+    recBtn.disabled = on; tabBtn.disabled = on;
+  }
 
   function secs(v) { return v == null ? null : v.toFixed(2); }
 
@@ -230,6 +238,13 @@
     run(BBRoom.analyzeFile(f));
   };
 
+  irIn.onchange = function () {
+    var f = irIn.files && irIn.files[0];
+    if (!f) return;
+    setStatus("Reading impulse response " + f.name + " ...");
+    run(BBRoom.analyzeIR(f));
+  };
+
   // Capture runs until you stop it, so you can measure as long as you like.
   // A longer capture gives more falling passages to average, a steadier read.
   var capturing = false, activeStop = null;
@@ -239,6 +254,7 @@
     capturing = true;
     resultsEl.classList.remove("show");
     fileIn.parentElement.style.pointerEvents = "none";
+    irIn.parentElement.style.pointerEvents = "none";
     var active = kind === "mic" ? recBtn : tabBtn, other = kind === "mic" ? tabBtn : recBtn;
     other.disabled = true;
     active.textContent = "Stop and measure";
@@ -256,6 +272,7 @@
   function endCapture() {
     capturing = false; activeStop = null;
     fileIn.parentElement.style.pointerEvents = "";
+    irIn.parentElement.style.pointerEvents = "";
     recBtn.disabled = false; tabBtn.disabled = false;
     recBtn.textContent = "Record from mic"; recBtn.classList.remove("primary");
     tabBtn.textContent = "Capture a tab"; tabBtn.classList.remove("primary");
