@@ -113,7 +113,7 @@
   <div class="results" id="results"></div>
 </div>
 
-<script src="bb-room-lens.js?v=3"></script>
+<script src="bb-room-lens.js?v=4"></script>
 <script>
 (function () {
   var fileIn = document.getElementById("fileIn");
@@ -195,16 +195,23 @@
     }
     html += '</div>';
 
-    // Passive reflection map (the crowd as sonar)
+    // Passive reflection map (the crowd as sonar). Always shown, so a missing
+    // card means stale code, not an empty result.
+    html += '<div class="card"><h2>Passive reflection map</h2>';
+    html += '<p class="sub">The room\'s reflections pulled from the whole recording by autocorrelation, with the crowd and ambient sound as the probe. Path length, not direction.</p>';
     if (r.passiveReflections && r.passiveReflections.length) {
-      html += '<div class="card"><h2>Passive reflection map</h2>';
-      html += '<p class="sub">The room\'s reflections pulled from the whole recording by autocorrelation, with the crowd and ambient sound as the probe. Path length, not direction.</p><table>';
+      html += '<table>';
       r.passiveReflections.forEach(function (x) {
         html += '<tr><td class="dist">' + x.pathFt + ' ft<span style="color:var(--muted);font-weight:400"> &nbsp;(' + x.pathM + ' m)</span></td>' +
                 '<td class="dim">' + x.delayMs + ' ms &nbsp;·&nbsp; strength ' + x.strength + '</td></tr>';
       });
-      html += '</table></div>';
+      html += '</table>';
+    } else if (r.passiveReflections) {
+      html += '<p class="sub" style="margin:0">Nothing resolved. This needs broadband content as the probe, a crowd, air, or noise, and a stretch at least several seconds long. A dry close-miked mix gives it little to work with.</p>';
+    } else {
+      html += '<p class="sub" style="margin:0;color:var(--accent)">Engine is out of date (no passive data). Hard refresh to load the new version.</p>';
     }
+    html += '</div>';
 
     // Tone
     html += '<div class="card"><h2>Tone</h2><p class="sub">The colour of the sound, in the lens vocabulary.</p>';
