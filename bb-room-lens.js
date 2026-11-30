@@ -373,6 +373,28 @@
       var mid = rt60Band(x, sr, "mid");
       var high = rt60Band(x, sr, "high");
       var totalDecays = broad.decays;
+
+      // Confidence. A real room decays low >= mid >= high, and a steady read
+      // needs enough decays to average. When the bands fall out of that order,
+      // slow sustained notes are being counted as room decay, so the number is
+      // the players, not the hall. The reading says so rather than looking sure.
+      function monotone(lo, md, hi) {
+        if (lo == null || md == null || hi == null) return null;
+        if (md > lo * 1.15) return false;
+        if (hi > md * 1.15) return false;
+        if (hi > lo * 1.15) return false;
+        return true;
+      }
+      var mono = monotone(low.rt60, mid.rt60, high.rt60);
+      var confReasons = [], confLevel;
+      if (totalDecays === 0) confLevel = "none";
+      else {
+        if (totalDecays < 15) confReasons.push("only " + totalDecays + " decay" + (totalDecays === 1 ? "" : "s") + " found, too few to average reliably");
+        if (mono === false) confReasons.push("the frequency bands aren't in room order (low should ring longest), so sustained or legato notes are likely being read as the room rather than the hall");
+        if (totalDecays >= 30 && mono) confLevel = "solid";
+        else if (totalDecays >= 15 && mono !== false) confLevel = "fair";
+        else confLevel = "unreliable";
+      }
       if (totalDecays === 0) {
         var reasonText = {
           shallow: "too shallow to fit", brief: "too brief",
@@ -391,6 +413,9 @@
       else if (totalDecays < 3) notes.push("Only " + totalDecays + " usable decay" + (totalDecays === 1 ? "" : "s") + " found, so the decay numbers are a rough read. A longer clip with more phrase endings would tighten them.");
       else notes.push("Decay read from " + totalDecays + " falling passages across the clip, no silence required, which is how a live hall recording is measured.");
 
+      if (confLevel === "unreliable") notes.push("Decay confidence is low: " + confReasons.join("; ") + ". Treat the decay numbers as a guess, not a measurement. A longer clip with crisp, detached endings reads far better than sustained or legato material.");
+      else if (confLevel === "fair" && confReasons.length) notes.push("Decay confidence is fair: " + confReasons.join("; ") + ".");
+
       var tr = transientReport(x, sr);
       if (!tr.found) notes.push("No clean attack stood out, so direct-to-reverberant, clarity, and reflection distances are unavailable. A hard transient with quiet before it is what those need.");
       else notes.push("Reflection distances are extra PATH length, not direction. One channel can't tell you which wall, only that a surface sits that far of bounce away.");
@@ -403,7 +428,9 @@
         durationSec: +(buf.length / sr).toFixed(1),
         rt60: {
           broadband: broad.rt60, low: low.rt60, mid: mid.rt60, high: high.rt60,
-          decaysUsed: totalDecays
+          decaysUsed: totalDecays,
+          confidence: confLevel || "none",
+          confidenceReasons: confReasons
         },
         directToReverberantDb: tr.found ? tr.drrDb : null,
         clarityC80Db: tr.found ? tr.c80Db : null,

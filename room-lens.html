@@ -59,6 +59,11 @@
   .band .lbl { font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.05em; }
   .band .val { font-size:22px; font-weight:600; margin-top:2px; }
   .band .val.none { color:var(--dim); font-weight:400; }
+  .conf { display:inline-block; margin-top:14px; padding:5px 13px; border-radius:999px; font-size:13px; border:1px solid var(--border); }
+  .conf.solid { color:var(--accent); border-color:var(--accent-line); background:var(--accent-soft); }
+  .conf.fair { color:var(--muted); background:var(--panel2); }
+  .conf.unreliable { color:#C8922E; border-color:rgba(200,146,46,0.35); background:rgba(200,146,46,0.10); }
+  .conf-why { color:var(--muted); font-size:13px; margin-top:12px; }
 
   .pair { display:flex; gap:12px; flex-wrap:wrap; }
   .pair .card { flex:1; min-width:150px; }
@@ -150,7 +155,13 @@
       html += '<div class="big none" style="color:var(--dim);font-size:24px">No clean decay found</div>';
     } else {
       html += '<div class="big">' + secs(bb) + '<span class="unit">seconds</span></div>';
+      var cf = r.rt60.confidence || "none";
+      var clabel = cf === "solid" ? "solid reading" : cf === "fair" ? "fair reading" : cf === "unreliable" ? "unreliable reading" : "";
+      if (clabel) html += '<div class="conf ' + cf + '">' + clabel + '</div>';
       html += '<div class="bands">' + bandCell("Low", r.rt60.low) + bandCell("Mid", r.rt60.mid) + bandCell("High", r.rt60.high) + '</div>';
+      if (r.rt60.confidenceReasons && r.rt60.confidenceReasons.length) {
+        html += '<p class="conf-why">' + r.rt60.confidenceReasons.join(". ") + '.</p>';
+      }
     }
     html += '</div>';
 
