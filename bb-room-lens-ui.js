@@ -1,0 +1,252 @@
+/* bb-room-lens-ui.js — Room Lens as a tab inside Blue Bonnet.
+ *
+ * Builds the Room Lens interface into a panel element, using the BBRoom engine.
+ * Same measurement surface as the standalone page, now a tab in the app. It
+ * only measures and changes nothing about how the crossing works. CSS is scoped
+ * under #roomLensPanel so it can't collide with the rest of the app, and it
+ * uses the app's own theme tokens.
+ *
+ * Public API:
+ *   BBRoomLensUI.init(panelElement)   // builds once, idempotent
+ *   BBRoomLensUI.stop()               // stops any live capture (call on close)
+ */
+(function (g) {
+  "use strict";
+
+  var built = false;
+  var fileIn, irIn, recBtn, tabBtn, statusEl, resultsEl;
+  var capturing = false, activeStop = null;
+
+  var CSS =
+    '#roomLensPanel .bbroom-wrap{max-width:760px;margin:0 auto;}' +
+    '#roomLensPanel header h1{font-size:24px;margin:0 0 4px;letter-spacing:-0.01em;}' +
+    '#roomLensPanel header p{margin:0;color:var(--muted);font-size:15px;}' +
+    '#roomLensPanel .intro{margin:18px 0 24px;color:var(--muted);font-size:14px;line-height:1.5;}' +
+    '#roomLensPanel .actions{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px;}' +
+    '#roomLensPanel .actions button,#roomLensPanel label.file{font:inherit;font-size:15px;cursor:pointer;border-radius:12px;padding:13px 18px;border:1px solid var(--accent-line);background:var(--accent-soft);color:var(--text);transition:background .15s;}' +
+    '#roomLensPanel .actions button.primary,#roomLensPanel label.file{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);}' +
+    '#roomLensPanel label.ir{background:var(--accent-soft);color:var(--text);border-color:var(--accent-line);}' +
+    '#roomLensPanel .actions button:hover,#roomLensPanel label.file:hover{filter:brightness(1.05);}' +
+    '#roomLensPanel .actions button:disabled{opacity:.45;cursor:default;}' +
+    '#roomLensPanel input[type=file]{display:none;}' +
+    '#roomLensPanel .hint{color:var(--dim);font-size:13px;margin:12px 2px 0;}' +
+    '#roomLensPanel .status{min-height:22px;color:var(--muted);font-size:14px;margin:6px 2px 0;}' +
+    '#roomLensPanel .results{margin-top:26px;display:none;}' +
+    '#roomLensPanel .results.show{display:block;}' +
+    '#roomLensPanel .card{background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:20px;margin-bottom:14px;}' +
+    '#roomLensPanel .card h2{margin:0 0 2px;font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);font-weight:600;}' +
+    '#roomLensPanel .card .sub{color:var(--dim);font-size:13px;margin:0 0 14px;}' +
+    '#roomLensPanel .big{font-size:40px;font-weight:600;letter-spacing:-0.02em;}' +
+    '#roomLensPanel .big .unit{font-size:18px;color:var(--muted);font-weight:400;margin-left:4px;}' +
+    '#roomLensPanel .bands{display:flex;gap:10px;margin-top:16px;flex-wrap:wrap;}' +
+    '#roomLensPanel .band{flex:1;min-width:96px;background:var(--panel2);border-radius:12px;padding:12px 14px;}' +
+    '#roomLensPanel .band .lbl{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;}' +
+    '#roomLensPanel .band .val{font-size:22px;font-weight:600;margin-top:2px;}' +
+    '#roomLensPanel .band .val.none{color:var(--dim);font-weight:400;}' +
+    '#roomLensPanel .conf{display:inline-block;margin-top:14px;padding:5px 13px;border-radius:999px;font-size:13px;border:1px solid var(--border);}' +
+    '#roomLensPanel .conf.solid{color:var(--accent);border-color:var(--accent-line);background:var(--accent-soft);}' +
+    '#roomLensPanel .conf.fair{color:var(--muted);background:var(--panel2);}' +
+    '#roomLensPanel .conf.unreliable{color:#C8922E;border-color:rgba(200,146,46,0.35);background:rgba(200,146,46,0.10);}' +
+    '#roomLensPanel .conf-why{color:var(--muted);font-size:13px;margin-top:12px;}' +
+    '#roomLensPanel .pair{display:flex;gap:12px;flex-wrap:wrap;}' +
+    '#roomLensPanel .pair .card{flex:1;min-width:150px;}' +
+    '#roomLensPanel table{width:100%;border-collapse:collapse;margin-top:4px;}' +
+    '#roomLensPanel td{padding:9px 0;border-bottom:1px solid var(--border);font-size:16px;}' +
+    '#roomLensPanel tr:last-child td{border-bottom:none;}' +
+    '#roomLensPanel td.dist{font-weight:600;}' +
+    '#roomLensPanel td.dim{color:var(--muted);font-size:14px;text-align:right;}' +
+    '#roomLensPanel .chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;}' +
+    '#roomLensPanel .chip{background:var(--accent-soft);border:1px solid var(--accent-line);color:var(--text);border-radius:999px;padding:5px 13px;font-size:15px;}' +
+    '#roomLensPanel .notes{list-style:none;padding:0;margin:0;}' +
+    '#roomLensPanel .notes li{color:var(--muted);font-size:14px;padding:8px 0 8px 18px;position:relative;border-bottom:1px solid var(--border);}' +
+    '#roomLensPanel .notes li:last-child{border-bottom:none;}' +
+    '#roomLensPanel .notes li:before{content:"";position:absolute;left:2px;top:15px;width:6px;height:6px;border-radius:50%;background:var(--accent);}';
+
+  var MARKUP =
+    '<div class="bbroom-wrap">' +
+    '<header><h1>Room Lens</h1><p>The space a recording was made in, measured.</p></header>' +
+    '<p class="intro">Drop in a recording, a symphony, a room tone, a clap, anything, and this reads the acoustics out of it. How long the room rings, how much of the sound is the room versus the source, how far the first reflections travel, and the colour the space lends. It only measures. It changes nothing about how the lens crosses works.</p>' +
+    '<div class="actions">' +
+    '<label class="file">Choose a recording<input type="file" class="rl-file" accept="audio/*"></label>' +
+    '<button class="rl-rec">Record from mic</button>' +
+    '<button class="rl-tab">Capture a tab</button>' +
+    '<label class="file ir">Impulse response<input type="file" class="rl-ir" accept="audio/*"></label>' +
+    '</div>' +
+    '<p class="hint">Mic reads the room you\'re in. A tab or file reads the room baked into the recording, the studio or hall it was made in.</p>' +
+    '<div class="status"></div>' +
+    '<div class="results"></div>' +
+    '</div>';
+
+  function setStatus(msg) { if (statusEl) statusEl.textContent = msg || ""; }
+  function busy(on) {
+    var pe = on ? "none" : "";
+    fileIn.parentElement.style.pointerEvents = pe;
+    irIn.parentElement.style.pointerEvents = pe;
+    recBtn.disabled = on; tabBtn.disabled = on;
+  }
+  function secs(v) { return v == null ? null : v.toFixed(2); }
+  function bandCell(label, v) {
+    if (v == null) return '<div class="band"><div class="lbl">' + label + '</div><div class="val none">not enough</div></div>';
+    return '<div class="band"><div class="lbl">' + label + '</div><div class="val">' + secs(v) + '<span style="font-size:13px;color:var(--muted)"> s</span></div></div>';
+  }
+
+  function render(r) {
+    var html = "";
+    var bb = r.rt60.broadband;
+    html += '<div class="card"><h2>Reverberation decay (RT60)</h2>';
+    html += '<p class="sub">How long sound takes to fall 60 dB. Read from ' + r.rt60.decaysUsed + ' falling passage' + (r.rt60.decaysUsed === 1 ? '' : 's') + ' in the clip.</p>';
+    if (bb == null) {
+      html += '<div class="big none" style="color:var(--dim);font-size:24px">No clean decay found</div>';
+    } else {
+      html += '<div class="big">' + secs(bb) + '<span class="unit">seconds</span></div>';
+      var cf = r.rt60.confidence || "none";
+      var clabel = cf === "solid" ? "solid reading" : cf === "fair" ? "fair reading" : cf === "unreliable" ? "unreliable reading" : "";
+      if (clabel) html += '<div class="conf ' + cf + '">' + clabel + '</div>';
+      html += '<div class="bands">' + bandCell("Low", r.rt60.low) + bandCell("Mid", r.rt60.mid) + bandCell("High", r.rt60.high) + '</div>';
+      if (r.rt60.confidenceReasons && r.rt60.confidenceReasons.length) {
+        html += '<p class="conf-why">' + r.rt60.confidenceReasons.join(". ") + '.</p>';
+      }
+    }
+    html += '</div>';
+
+    html += '<div class="pair">';
+    html += '<div class="card"><h2>Direct vs room</h2><p class="sub">Source over reflected energy.</p>';
+    html += '<div class="big">' + (r.directToReverberantDb == null ? '<span style="color:var(--dim);font-size:24px">—</span>' : r.directToReverberantDb + '<span class="unit">dB</span>') + '</div></div>';
+    html += '<div class="card"><h2>Clarity (C80)</h2><p class="sub">Early energy over late.</p>';
+    html += '<div class="big">' + (r.clarityC80Db == null ? '<span style="color:var(--dim);font-size:24px">—</span>' : r.clarityC80Db + '<span class="unit">dB</span>') + '</div></div>';
+    html += '</div>';
+
+    html += '<div class="card"><h2>Early reflections</h2>';
+    if (!r.reflections.length) {
+      html += '<p class="sub" style="margin:0">None resolved. This needs a hard attack with quiet before it.</p>';
+    } else {
+      html += '<p class="sub">Each is a surface that far of extra bounce away. Path length, not direction.</p><table>';
+      r.reflections.forEach(function (x) {
+        html += '<tr><td class="dist">' + x.pathFt + ' ft<span style="color:var(--muted);font-weight:400"> &nbsp;(' + x.pathM + ' m)</span></td>' +
+                '<td class="dim">' + x.delayMs + ' ms &nbsp;·&nbsp; ' + x.level + ' dB</td></tr>';
+      });
+      html += '</table>';
+    }
+    html += '</div>';
+
+    html += '<div class="card"><h2>Passive reflection map</h2>';
+    html += '<p class="sub">The room\'s reflections pulled from the whole recording by autocorrelation, with the crowd and ambient sound as the probe. Path length, not direction.</p>';
+    if (r.passiveReflections && r.passiveReflections.length) {
+      html += '<table>';
+      r.passiveReflections.forEach(function (x) {
+        html += '<tr><td class="dist">' + x.pathFt + ' ft<span style="color:var(--muted);font-weight:400"> &nbsp;(' + x.pathM + ' m)</span></td>' +
+                '<td class="dim">' + x.delayMs + ' ms &nbsp;·&nbsp; strength ' + x.strength + '</td></tr>';
+      });
+      html += '</table>';
+    } else if (r.passiveReflections) {
+      html += '<p class="sub" style="margin:0">Nothing resolved. This needs broadband content as the probe, a crowd, air, or noise, and a stretch at least several seconds long. A dry close-miked mix gives it little to work with.</p>';
+    } else {
+      html += '<p class="sub" style="margin:0;color:var(--accent)">Engine is out of date (no passive data). Hard refresh to load the new version.</p>';
+    }
+    html += '</div>';
+
+    html += '<div class="card"><h2>Tone</h2><p class="sub">The colour of the sound, in the lens vocabulary.</p>';
+    if (r.tone.qualities.length) {
+      html += '<div class="chips">';
+      r.tone.qualities.forEach(function (q) { html += '<span class="chip">' + q + '</span>'; });
+      html += '</div>';
+      if (r.tone.centroidHz) html += '<p class="sub" style="margin:12px 0 0">Energy centred near ' + r.tone.centroidHz + ' Hz.</p>';
+    } else {
+      html += '<p class="sub" style="margin:0">Too quiet to read.</p>';
+    }
+    html += '</div>';
+
+    if (r.notes && r.notes.length) {
+      html += '<div class="card"><h2>Reading the result honestly</h2><ul class="notes">';
+      r.notes.forEach(function (n) { html += '<li>' + n + '</li>'; });
+      html += '</ul></div>';
+    }
+
+    resultsEl.innerHTML = html;
+    resultsEl.classList.add("show");
+  }
+
+  function run(promise) {
+    busy(true);
+    resultsEl.classList.remove("show");
+    promise.then(function (r) { setStatus(""); render(r); busy(false); })
+      .catch(function (e) { setStatus("Could not read that: " + (e && e.message ? e.message : e)); busy(false); });
+  }
+
+  function fmt(s) { var m = Math.floor(s / 60), ss = s % 60; return m + ":" + (ss < 10 ? "0" : "") + ss; }
+
+  function beginCapture(kind) {
+    capturing = true;
+    resultsEl.classList.remove("show");
+    fileIn.parentElement.style.pointerEvents = "none";
+    irIn.parentElement.style.pointerEvents = "none";
+    var active = kind === "mic" ? recBtn : tabBtn, other = kind === "mic" ? tabBtn : recBtn;
+    other.disabled = true;
+    active.textContent = "Stop and measure";
+    active.classList.add("primary");
+    var lead = kind === "mic" ? "Listening to the room " : "Capturing ";
+    var opts = {
+      manualStop: true, maxSeconds: 600,
+      register: function (stop) { activeStop = stop; },
+      onElapsed: function (s) { setStatus(lead + fmt(s) + "   ·   tap Stop when ready, a minute or more is good"); }
+    };
+    var pr = kind === "mic" ? BBRoom.recordAndAnalyze(opts) : BBRoom.recordTabAndAnalyze(opts);
+    pr.then(function (r) { endCapture(); render(r); setStatus(""); })
+      .catch(function (e) { endCapture(); setStatus("Could not read that: " + (e && e.message ? e.message : e)); });
+  }
+  function endCapture() {
+    capturing = false; activeStop = null;
+    if (!fileIn) return;
+    fileIn.parentElement.style.pointerEvents = "";
+    irIn.parentElement.style.pointerEvents = "";
+    recBtn.disabled = false; tabBtn.disabled = false;
+    recBtn.textContent = "Record from mic"; recBtn.classList.remove("primary");
+    tabBtn.textContent = "Capture a tab"; tabBtn.classList.remove("primary");
+  }
+
+  function build(panel) {
+    if (built) return;
+    built = true;
+    if (!document.getElementById("bbroom-style")) {
+      var st = document.createElement("style");
+      st.id = "bbroom-style"; st.textContent = CSS;
+      document.head.appendChild(st);
+    }
+    panel.insertAdjacentHTML("beforeend", MARKUP);
+    fileIn = panel.querySelector(".rl-file");
+    irIn = panel.querySelector(".rl-ir");
+    recBtn = panel.querySelector(".rl-rec");
+    tabBtn = panel.querySelector(".rl-tab");
+    statusEl = panel.querySelector(".status");
+    resultsEl = panel.querySelector(".results");
+
+    fileIn.onchange = function () {
+      var f = fileIn.files && fileIn.files[0]; if (!f) return;
+      setStatus("Reading " + f.name + " ...");
+      run(BBRoom.analyzeFile(f));
+    };
+    irIn.onchange = function () {
+      var f = irIn.files && irIn.files[0]; if (!f) return;
+      setStatus("Reading impulse response " + f.name + " ...");
+      run(BBRoom.analyzeIR(f));
+    };
+    recBtn.onclick = function () {
+      if (capturing) { setStatus("Measuring ..."); if (activeStop) activeStop(); return; }
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { setStatus("This device has no microphone access in the browser."); return; }
+      beginCapture("mic");
+    };
+    tabBtn.onclick = function () {
+      if (capturing) { setStatus("Measuring ..."); if (activeStop) activeStop(); return; }
+      if (!BBRoom.tabCaptureAvailable()) { setStatus("Capturing a tab works only in desktop Chrome or Edge. On a phone no browser can do it, so use a recording or the mic. To read a track's room, capture it from your Mac in Chrome."); return; }
+      setStatus("Pick the tab or screen, and turn on Share audio.");
+      beginCapture("tab");
+    };
+  }
+
+  function stop() { try { if (capturing && activeStop) activeStop(); } catch (e) {} }
+
+  g.BBRoomLensUI = {
+    init: function (panel) { if (panel) build(panel); },
+    stop: stop
+  };
+})(typeof window !== "undefined" ? window : globalThis);
