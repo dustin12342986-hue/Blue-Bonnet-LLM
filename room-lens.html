@@ -147,12 +147,30 @@
 
   function secs(v) { return v == null ? null : v.toFixed(2); }
 
+  // ---- space library (shared with the in-app Room Lens tab) ----
+  var lastReport = null, LIB_KEY = "bb-room-spaces-v1";
+  function loadLib() { try { var a = JSON.parse(localStorage.getItem(LIB_KEY)); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
+  function saveLib(a) { try { localStorage.setItem(LIB_KEY, JSON.stringify(a)); } catch (e) {} }
+  function surfacesOf(r) { var s = []; (r.reflections || []).forEach(function (x) { s.push(x.pathFt / 2); }); (r.passiveReflections || []).forEach(function (x) { s.push(x.pathFt / 2); }); return s; }
+  function fingerprint(r) {
+    var s = surfacesOf(r);
+    return { rtLow: r.rt60.low, rtMid: r.rt60.mid, rtHigh: r.rt60.high, rtBB: r.rt60.broadband,
+      drr: r.directToReverberantDb, c80: r.clarityC80Db,
+      nearestFt: s.length ? Math.min.apply(null, s) : null, farthestFt: s.length ? Math.max.apply(null, s) : null,
+      corr: (r.stereo && r.stereo.available && !r.stereo.silent) ? r.stereo.correlation : null,
+      toneHz: r.tone ? r.tone.centroidHz : null };
+  }
+  var SCALE = { rtLow: 2, rtMid: 2, rtHigh: 2, rtBB: 2, drr: 10, c80: 10, nearestFt: 20, farthestFt: 40, corr: 1, toneHz: 4000 };
+  function fpDistance(a, b) { var sum = 0, n = 0; for (var k in SCALE) { if (a[k] != null && b[k] != null) { var d = (a[k] - b[k]) / SCALE[k]; sum += d * d; n++; } } return n >= 3 ? Math.sqrt(sum / n) : null; }
+  function matchSpace(fp, lib) { var best = null; for (var i = 0; i < lib.length; i++) { var d = fpDistance(fp, lib[i].fp); if (d != null && (!best || d < best.dist)) best = { label: lib[i].label, dist: d }; } if (!best) return null; best.closeness = best.dist < 0.4 ? "very close" : (best.dist < 0.8 ? "close" : (best.dist < 0.95 ? "a loose match" : "not close")); return best; }
+
   function bandCell(label, v) {
     if (v == null) return '<div class="band"><div class="lbl">' + label + '</div><div class="val none">not enough</div></div>';
     return '<div class="band"><div class="lbl">' + label + '</div><div class="val">' + secs(v) + '<span style="font-size:13px;color:var(--muted)"> s</span></div></div>';
   }
 
   function render(r) {
+    lastReport = r;
     var html = "";
 
     if (r.space) {
@@ -267,8 +285,40 @@
       html += '</ul></div>';
     }
 
+    // Recognize + label this space
+    var lib = loadLib();
+    html += '<div class="card"><h2>Recognize this space</h2>';
+    if (lib.length) {
+      var m = matchSpace(fingerprint(r), lib);
+      if (m && m.closeness !== "not close") {
+        html += '<p class="sub" style="margin:0 0 6px">Closest in your library: <b>' + m.label + '</b> (' + m.closeness + ').</p>';
+      } else {
+        html += '<p class="sub" style="margin:0 0 6px">Nothing in your library of ' + lib.length + ' space' + (lib.length === 1 ? '' : 's') + ' is close to this one yet.</p>';
+      }
+    } else {
+      html += '<p class="sub" style="margin:0 0 6px">Your library is empty. Label this reading and the next one like it will be recognized.</p>';
+    }
+    html += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">';
+    html += '<input class="rl-space-label" placeholder="Name this place (e.g. my living room)" style="flex:1;min-width:200px;padding:9px 11px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:15px" />';
+    html += '<button class="rl-space-save" style="padding:9px 16px;border-radius:8px;border:0;background:var(--accent);color:var(--accent-ink);font-size:15px;cursor:pointer">Save this space</button>';
+    html += '</div><div class="rl-space-msg sub" style="margin:8px 0 0"></div></div>';
+
     resultsEl.innerHTML = html;
     resultsEl.classList.add("show");
+
+    var saveBtn = resultsEl.querySelector(".rl-space-save");
+    if (saveBtn) saveBtn.onclick = function () {
+      var inp = resultsEl.querySelector(".rl-space-label");
+      var msg = resultsEl.querySelector(".rl-space-msg");
+      var label = (inp.value || "").trim();
+      if (!label) { msg.textContent = "Give it a name first."; return; }
+      if (!lastReport) { msg.textContent = "Nothing to save yet."; return; }
+      var lib2 = loadLib();
+      lib2.push({ id: "s" + Date.now(), label: label, fp: fingerprint(lastReport), ts: Date.now() });
+      saveLib(lib2);
+      inp.value = "";
+      msg.textContent = 'Saved "' + label + '". Your library now has ' + lib2.length + ' space' + (lib2.length === 1 ? '' : 's') + '.';
+    };
   }
 
   function run(promise) {
