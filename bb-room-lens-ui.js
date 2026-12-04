@@ -158,6 +158,16 @@
     }
     html += '</div>';
 
+    if (r.stereo && r.stereo.available && !r.stereo.silent) {
+      html += '<div class="card"><h2>Spatial image (stereo)</h2>';
+      html += '<p class="sub">How wide the space is, from the two channels. Low channel correlation means sound off the sides, which is what makes a room feel enveloping.</p>';
+      html += '<div class="big" style="font-size:24px">' + r.stereo.width.charAt(0).toUpperCase() + r.stereo.width.slice(1) + '</div>';
+      html += '<p class="sub" style="margin:12px 0 0">Channel correlation ' + r.stereo.correlation + ', side energy ' + r.stereo.sideDb + ' dB. The image ' + r.stereo.lean + '.</p>';
+      html += '</div>';
+    } else if (r.stereo && !r.stereo.available) {
+      html += '<div class="card"><h2>Spatial image</h2><p class="sub" style="margin:0">Mono source, so no spatial width. Direction and width need two channels, a stereo file or a tab capture.</p></div>';
+    }
+
     html += '<div class="card"><h2>Tone</h2><p class="sub">The colour of the sound. Overall blends the room and the source. The tail is the room\'s own colour.</p>';
     if (r.tone.qualities.length) {
       html += '<div class="chips">';

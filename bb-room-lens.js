@@ -538,6 +538,37 @@
     };
   }
 
+  // ---- stereo spatial read -----------------------------------------------
+  // One mic gives path length, not direction. Two channels give width. The
+  // mid/side split and the inter-channel correlation measure how much sound
+  // arrives from the sides rather than straight ahead. Low correlation, lots
+  // of side energy, is lateral reflection, which is exactly what makes a space
+  // feel wide and enveloping. It's the basis of the spaciousness measures used
+  // to rate concert halls. This is the overall stereo image; isolating the
+  // late field alone would be a later pass.
+  function stereoRead(L, R) {
+    var n = Math.min(L.length, R.length);
+    var mE = 0, sE = 0, lE = 0, rE = 0, cross = 0;
+    for (var i = 0; i < n; i++) {
+      var l = L[i], r = R[i], m = (l + r) * 0.5, s = (l - r) * 0.5;
+      mE += m * m; sE += s * s; lE += l * l; rE += r * r; cross += l * r;
+    }
+    if (mE <= 1e-9 && sE <= 1e-9) return { available: true, silent: true };
+    var sideDb = 10 * Math.log10((sE + 1e-12) / (mE + 1e-12));
+    var corr = cross / Math.sqrt((lE + 1e-12) * (rE + 1e-12));
+    var balanceDb = 10 * Math.log10((lE + 1e-12) / (rE + 1e-12));
+    var width;
+    if (sideDb < -15 || corr > 0.9) width = "narrow, nearly mono";
+    else if (sideDb < -9) width = "moderate width";
+    else if (sideDb < -3) width = "wide";
+    else width = "very wide and enveloping";
+    var lean = Math.abs(balanceDb) < 2 ? "centred" : (balanceDb > 0 ? "leans to the left" : "leans to the right");
+    return {
+      available: true, silent: false, width: width, lean: lean,
+      correlation: +corr.toFixed(2), sideDb: +sideDb.toFixed(1), balanceDb: +balanceDb.toFixed(1)
+    };
+  }
+
   // ---- compose -----------------------------------------------------------
 
   function analyzeBuffer(buf, opts) {
@@ -640,10 +671,21 @@
         tr.found ? tr.drrDb : null, tr.found ? tr.c80Db : null,
         low.rt60, high.rt60, tone.tailQualities);
 
+      var stereo = (buf.numberOfChannels >= 2)
+        ? stereoRead(buf.getChannelData(0), buf.getChannelData(1))
+        : { available: false };
+      if (stereo.available && !stereo.silent) {
+        if (stereo.width === "wide" || stereo.width === "very wide and enveloping")
+          causes.push("The two channels are only loosely correlated, so sound reaches the mics from many directions. That lateral energy is what makes a space feel wide and enveloping, the mark of a good hall.");
+        else if (stereo.width === "narrow, nearly mono")
+          causes.push("The two channels are nearly identical, so almost no lateral sound. That means a small or dead space, or a close, centred mic setup, with little reflection off the sides.");
+      }
+
       resolve({
         sampleRate: sr,
         durationSec: +(buf.length / sr).toFixed(1),
         space: space,
+        stereo: stereo,
         physicalCauses: causes,
         rt60: {
           broadband: broad.rt60, low: low.rt60, mid: mid.rt60, high: high.rt60,
