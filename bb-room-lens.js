@@ -416,44 +416,71 @@
     }
   }
 
+  // Tone, overall and from the tail alone. The overall colour blends source
+  // and room. The quiet decaying frames, where the source has mostly gone and
+  // the reverb is what's left, carry the ROOM's own colour, which is the part
+  // that says why the space sounds the way it does.
   function toneWords(x, sr) {
-    var FFT = 2048, nyq = sr / 2;
-    var hop = FFT, frames = 0;
-    var sumCentroid = 0, sumSpread = 0, sumFlux = 0, prevMag = null;
+    var FFT = 2048, nyq = sr / 2, hop = FFT;
     var win = new Float32Array(FFT);
     for (var i = 0; i < FFT; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (FFT - 1));
+    var fr = [], prevMag = null;
     for (var start = 0; start + FFT <= x.length; start += hop) {
-      var re = new Float64Array(FFT), im = new Float64Array(FFT);
-      var e = 0;
-      for (var n = 0; n < FFT; n++) { var s = x[start + n] * win[n]; re[n] = s; e += s * s; }
-      if (e < 1e-7) continue;
+      var re = new Float64Array(FFT), im = new Float64Array(FFT), e = 0;
+      for (var n = 0; n < FFT; n++) { var sv = x[start + n] * win[n]; re[n] = sv; e += sv * sv; }
+      if (e < 1e-9) { prevMag = null; continue; }
       fft(re, im);
       var half = FFT >> 1, mag = new Float64Array(half), msum = 0, csum = 0;
-      for (var b = 0; b < half; b++) {
-        var m = Math.sqrt(re[b] * re[b] + im[b] * im[b]);
-        mag[b] = m; msum += m; csum += m * (b / half * nyq);
-      }
-      if (msum <= 0) continue;
-      var centroid = csum / msum;
-      var sp = 0;
+      for (var b = 0; b < half; b++) { var m = Math.sqrt(re[b] * re[b] + im[b] * im[b]); mag[b] = m; msum += m; csum += m * (b / half * nyq); }
+      if (msum <= 0) { prevMag = null; continue; }
+      var centroid = csum / msum, sp = 0;
       for (var b2 = 0; b2 < half; b2++) { var f = b2 / half * nyq - centroid; sp += mag[b2] * f * f; }
       var spread = Math.sqrt(sp / msum);
       var flux = 0;
       if (prevMag) for (var b3 = 0; b3 < half; b3++) { var d = mag[b3] - prevMag[b3]; if (d > 0) flux += d; }
       prevMag = mag;
-      sumCentroid += centroid / nyq;
-      sumSpread += spread / nyq;
-      sumFlux += flux / half;
-      frames++;
+      fr.push({ c: centroid / nyq, s: spread / nyq, flux: flux / half, e: e });
     }
-    if (!frames) return { qualities: [], centroidHz: null };
-    var cN = sumCentroid / frames, sN = sumSpread / frames, fN = sumFlux / frames;
-    var words = [];
-    words.push(cN >= 0.22 ? "bright" : "dark");
-    words.push(sN >= 0.18 ? "thick" : "thin");
-    if (fN >= 0.004) words.push("rough");
-    if ((fN * 40 + sN) >= 0.55) words.push("tense");
-    return { qualities: words, centroidHz: Math.round(cN * nyq) };
+    if (!fr.length) return { qualities: [], centroidHz: null, tailQualities: [], tailCentroidHz: null };
+    function words(cN, sN, fN) {
+      var w = [];
+      w.push(cN >= 0.22 ? "bright" : "dark");
+      w.push(sN >= 0.18 ? "thick" : "thin");
+      if (fN >= 0.004) w.push("rough");
+      if ((fN * 40 + sN) >= 0.55) w.push("tense");
+      return w;
+    }
+    function avg(sel) { var c = 0, s = 0, f = 0, k = 0; for (var i = 0; i < fr.length; i++) if (sel(fr[i])) { c += fr[i].c; s += fr[i].s; f += fr[i].flux; k++; } return k ? { cN: c / k, sN: s / k, fN: f / k, n: k } : null; }
+    var all = avg(function () { return true; });
+    var es = fr.map(function (o) { return o.e; }).sort(function (a, b) { return a - b; });
+    var loThresh = es[Math.floor(es.length * 0.35)];
+    var tail = avg(function (o) { return o.e <= loThresh; });
+    var out = { qualities: words(all.cN, all.sN, all.fN), centroidHz: Math.round(all.cN * nyq), tailQualities: [], tailCentroidHz: null };
+    if (tail && tail.n >= 4) { out.tailQualities = words(tail.cN, tail.sN, tail.fN); out.tailCentroidHz = Math.round(tail.cN * nyq); }
+    return out;
+  }
+
+  // Why the room acts the way it does: map the measured features to physical
+  // causes. Honest, plain language, only what the numbers support.
+  function physicalCauses(refls, passive, drr, c80, rtLow, rtHigh, tailTone) {
+    var out = [], surf = [];
+    (refls || []).forEach(function (r) { surf.push(r.delayMs); });
+    (passive || []).forEach(function (r) { surf.push(r.delayMs); });
+    if (surf.length) {
+      var early = surf.filter(function (d) { return d <= 30; }).length;
+      if (early >= 2) out.push("Strong early reflections under 30 ms, so close hard boundaries, a stage deck, a low ceiling, side walls, or nearby surfaces. That adds intimacy, and if they're loud it can harden the sound.");
+    }
+    if (c80 != null && c80 <= -4 && (drr == null || drr <= -12)) out.push("A long tail with little direct sound, so a large enclosed volume with hard reflective surfaces, stone, concrete, plaster, glass, or bare wood, and not much soft absorption.");
+    else if (c80 != null && c80 >= 2) out.push("The direct sound sits well ahead of the room, so a smaller or well-damped space, or mics placed close.");
+    if (rtLow != null && rtHigh != null) {
+      if (rtHigh < rtLow * 0.8) out.push("Highs die faster than lows, the natural signature of soft absorption up top, curtains, an audience, soft furnishings, or scattering surfaces.");
+      else if (rtHigh >= rtLow) out.push("Highs ring as long as the lows, which points to hard reflective surfaces with little high-frequency absorption, glass, tile, or bare plaster.");
+    }
+    if (tailTone && tailTone.length) {
+      if (tailTone.indexOf("rough") >= 0) out.push("The tail is rough, which usually means parallel hard walls or regular reflection spacing, a flutter or slapback.");
+      if (tailTone.indexOf("tense") >= 0) out.push("The tail is tense, energy stacking at particular frequencies, room modes or a structural resonance.");
+    }
+    return out;
   }
 
   // ---- guess the space ---------------------------------------------------
@@ -608,10 +635,16 @@
         tr.found ? tr.reflections : [], passive,
         tr.found ? tr.drrDb : null, tr.found ? tr.c80Db : null);
 
+      var causes = physicalCauses(
+        tr.found ? tr.reflections : [], passive,
+        tr.found ? tr.drrDb : null, tr.found ? tr.c80Db : null,
+        low.rt60, high.rt60, tone.tailQualities);
+
       resolve({
         sampleRate: sr,
         durationSec: +(buf.length / sr).toFixed(1),
         space: space,
+        physicalCauses: causes,
         rt60: {
           broadband: broad.rt60, low: low.rt60, mid: mid.rt60, high: high.rt60,
           decaysUsed: totalDecays,

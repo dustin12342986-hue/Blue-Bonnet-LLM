@@ -113,7 +113,7 @@
   <div class="results" id="results"></div>
 </div>
 
-<script src="bb-room-lens.js?v=5"></script>
+<script src="bb-room-lens.js?v=6"></script>
 <script>
 (function () {
   var fileIn = document.getElementById("fileIn");
@@ -226,16 +226,28 @@
     html += '</div>';
 
     // Tone
-    html += '<div class="card"><h2>Tone</h2><p class="sub">The colour of the sound, in the lens vocabulary.</p>';
+    html += '<div class="card"><h2>Tone</h2><p class="sub">The colour of the sound. Overall blends the room and the source. The tail is the room\'s own colour.</p>';
     if (r.tone.qualities.length) {
       html += '<div class="chips">';
       r.tone.qualities.forEach(function (q) { html += '<span class="chip">' + q + '</span>'; });
       html += '</div>';
-      if (r.tone.centroidHz) html += '<p class="sub" style="margin:12px 0 0">Energy centred near ' + r.tone.centroidHz + ' Hz.</p>';
+      if (r.tone.centroidHz) html += '<p class="sub" style="margin:12px 0 0">Overall, energy centred near ' + r.tone.centroidHz + ' Hz.</p>';
+      if (r.tone.tailQualities && r.tone.tailQualities.length) {
+        html += '<p class="sub" style="margin:14px 0 6px">Room, from the decay tail:</p><div class="chips">';
+        r.tone.tailQualities.forEach(function (q) { html += '<span class="chip">' + q + '</span>'; });
+        html += '</div>';
+      }
     } else {
       html += '<p class="sub" style="margin:0">Too quiet to read.</p>';
     }
     html += '</div>';
+
+    // Why it sounds this way
+    if (r.physicalCauses && r.physicalCauses.length) {
+      html += '<div class="card"><h2>Why it sounds this way</h2><ul class="notes">';
+      r.physicalCauses.forEach(function (c) { html += '<li>' + c + '</li>'; });
+      html += '</ul></div>';
+    }
 
     // Notes
     if (r.notes && r.notes.length) {
