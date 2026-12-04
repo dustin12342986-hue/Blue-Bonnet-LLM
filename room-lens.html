@@ -113,7 +113,7 @@
   <div class="results" id="results"></div>
 </div>
 
-<script src="bb-room-lens.js?v=4"></script>
+<script src="bb-room-lens.js?v=5"></script>
 <script>
 (function () {
   var fileIn = document.getElementById("fileIn");
@@ -154,6 +154,18 @@
 
   function render(r) {
     var html = "";
+
+    if (r.space) {
+      var sp = r.space;
+      html += '<div class="card"><h2>What space is this?</h2>';
+      html += '<div style="font-size:22px;font-weight:600;line-height:1.3;margin:4px 0 10px;">' + sp.guess.charAt(0).toUpperCase() + sp.guess.slice(1) + '</div>';
+      if (sp.sizeNote) html += '<p class="sub" style="margin:0 0 10px">' + sp.sizeNote + '</p>';
+      var cl = sp.confidence === "good" ? "solid" : (sp.confidence === "rough" ? "fair" : "unreliable");
+      var cw = sp.confidence === "good" ? "confident" : (sp.confidence === "rough" ? "rough guess" : "weak guess");
+      html += '<div class="conf ' + cl + '">' + cw + '</div>';
+      if (sp.reasons && sp.reasons.length) html += '<p class="conf-why">Read from ' + sp.reasons.join(", ") + '.</p>';
+      html += '</div>';
+    }
 
     // Decay
     var bb = r.rt60.broadband;

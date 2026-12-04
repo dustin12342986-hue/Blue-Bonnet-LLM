@@ -456,6 +456,61 @@
     return { qualities: words, centroidHz: Math.round(cN * nyq) };
   }
 
+  // ---- guess the space ---------------------------------------------------
+  // The idea Dusty is after: the sound tells you the environment. RT60 sets
+  // the liveness and rough size when it's trustworthy. When it isn't, the
+  // direct-to-reverberant ratio and clarity carry the read, because a heavily
+  // reverberant field means a big live room whatever the decay number did.
+  // Reflection distances give the scale: each is roughly twice the distance to
+  // a surface, so the farthest one is a floor on the room's size.
+  function classifySpace(rt, rtConf, refls, passive, drr, c80) {
+    var reasons = [], surf = [];
+    (refls || []).forEach(function (r) { surf.push(r.pathFt / 2); });
+    (passive || []).forEach(function (r) { surf.push(r.pathFt / 2); });
+    var nearest = surf.length ? Math.min.apply(null, surf) : null;
+    var farthest = surf.length ? Math.max.apply(null, surf) : null;
+    var rtTrusted = (rtConf === "solid" || rtConf === "fair") && rt != null;
+
+    var live;
+    if (rtTrusted) {
+      if (rt < 0.3) live = 0; else if (rt < 0.6) live = 1; else if (rt < 1.0) live = 2;
+      else if (rt < 1.8) live = 3; else if (rt < 2.8) live = 4; else live = 5;
+      reasons.push("a decay of " + rt.toFixed(2) + " seconds");
+    } else {
+      var score = (c80 != null) ? c80 : (drr != null ? drr : null);
+      if (score == null) live = (rt != null) ? (rt < 1.0 ? 2 : (rt < 2.0 ? 3 : 4)) : 2;
+      else if (score > 4) live = 0; else if (score > 0) live = 1; else if (score > -3) live = 2;
+      else if (score > -6) live = 3; else if (score > -10) live = 4; else live = 5;
+      if (c80 != null) reasons.push("a clarity (C80) of " + c80 + " dB");
+      if (drr != null) reasons.push("a direct-to-room of " + drr + " dB");
+      if (rt != null) reasons.push("a decay near " + rt.toFixed(1) + " seconds, used only as a hint since it wasn't solid");
+    }
+
+    var TYPES = [
+      "a small, enclosed or treated space, like a booth, a car, or a closet",
+      "an ordinary room, like a bedroom, an office, or a living room",
+      "a medium room, like a classroom, a restaurant, or a conference room",
+      "a large live room or a small hall, like a theatre, a club, or a church",
+      "a large hall or a big church",
+      "a very large, hard, reverberant space, like a cathedral, an arena, or a cave"
+    ];
+
+    var sizeNote = null;
+    if (farthest != null) {
+      if (farthest < 6) sizeNote = "Surfaces sit close, within about " + Math.round(farthest) + " feet, so it's a small space.";
+      else sizeNote = "Reflections run out to at least " + Math.round(farthest) + " feet to the farthest surface it caught, so the room is at least that big in one direction.";
+      if (nearest != null && nearest < 4) sizeNote += " The nearest surface is only a few feet off, which usually means the mic sat close to a wall, the floor, or the players.";
+    }
+
+    var conf = (rtTrusted && farthest != null) ? "good" : ((c80 != null || drr != null || farthest != null) ? "rough" : "weak");
+
+    return {
+      guess: TYPES[live], liveness: live, reasons: reasons, confidence: conf, sizeNote: sizeNote,
+      nearestFt: nearest != null ? +nearest.toFixed(1) : null,
+      farthestFt: farthest != null ? +farthest.toFixed(1) : null
+    };
+  }
+
   // ---- compose -----------------------------------------------------------
 
   function analyzeBuffer(buf, opts) {
@@ -549,9 +604,14 @@
       var passive = opts.impulse ? [] : passiveReflections(x, sr);
       if (passive.length) notes.push("The passive map reads the room's reflections from the whole recording by autocorrelation, using the crowd and ambient sound as the probe. More diffuse sound sharpens it. The distances are extra path length, not direction, and the weaker peaks can be echoes of echoes rather than surfaces.");
 
+      var space = classifySpace(broad.rt60, confLevel,
+        tr.found ? tr.reflections : [], passive,
+        tr.found ? tr.drrDb : null, tr.found ? tr.c80Db : null);
+
       resolve({
         sampleRate: sr,
         durationSec: +(buf.length / sr).toFixed(1),
+        space: space,
         rt60: {
           broadband: broad.rt60, low: low.rt60, mid: mid.rt60, high: high.rt60,
           decaysUsed: totalDecays,

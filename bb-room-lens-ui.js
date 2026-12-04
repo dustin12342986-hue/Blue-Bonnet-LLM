@@ -92,6 +92,19 @@
 
   function render(r) {
     var html = "";
+
+    if (r.space) {
+      var sp = r.space;
+      html += '<div class="card"><h2>What space is this?</h2>';
+      html += '<div style="font-size:22px;font-weight:600;line-height:1.3;margin:4px 0 10px;">' + sp.guess.charAt(0).toUpperCase() + sp.guess.slice(1) + '</div>';
+      if (sp.sizeNote) html += '<p class="sub" style="margin:0 0 10px">' + sp.sizeNote + '</p>';
+      var cl = sp.confidence === "good" ? "solid" : (sp.confidence === "rough" ? "fair" : "unreliable");
+      var cw = sp.confidence === "good" ? "confident" : (sp.confidence === "rough" ? "rough guess" : "weak guess");
+      html += '<div class="conf ' + cl + '">' + cw + '</div>';
+      if (sp.reasons && sp.reasons.length) html += '<p class="conf-why">Read from ' + sp.reasons.join(", ") + '.</p>';
+      html += '</div>';
+    }
+
     var bb = r.rt60.broadband;
     html += '<div class="card"><h2>Reverberation decay (RT60)</h2>';
     html += '<p class="sub">How long sound takes to fall 60 dB. Read from ' + r.rt60.decaysUsed + ' falling passage' + (r.rt60.decaysUsed === 1 ? '' : 's') + ' in the clip.</p>';
