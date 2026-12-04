@@ -203,12 +203,10 @@
     try { if (cap.source) cap.source.disconnect(); } catch (e) {}
     try { if (cap.ctx) cap.ctx.close(); } catch (e) {}
     try { if (cap.stream) cap.stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
-    var sum = cap.sum, n = cap.n; cap = null;
+    var sum = cap.sum, n = cap.n, lastModes = cap.lastModes, kind = cap.kind; cap = null;
     if (sum && n) {
-      var sig = { _raw: { centroid: sum.centroid / n, spread: sum.spread / n, flux: sum.flux / n, rolloff: sum.rolloff / n }, modes: {} };
-      // re-derive words from the averaged raw via a tiny re-run is overkill; use last window's modes
-      sig.modes = cap.lastModes || {};
-      setPending(sig, cap.kind === "tab" ? "a tab" : "the mic");
+      var sig = { _raw: { centroid: sum.centroid / n, spread: sum.spread / n, flux: sum.flux / n, rolloff: sum.rolloff / n }, modes: lastModes || {} };
+      setPending(sig, kind === "tab" ? "a tab" : "the mic");
     }
   }
   function startCapture(kind) {
