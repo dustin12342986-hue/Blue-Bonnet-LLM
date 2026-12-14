@@ -113,7 +113,7 @@
   <div class="results" id="results"></div>
 </div>
 
-<script src="bb-room-lens.js?v=7"></script>
+<script src="bb-room-lens.js?v=8"></script>
 <script>
 (function () {
   var fileIn = document.getElementById("fileIn");
@@ -237,7 +237,7 @@
       });
       html += '</table>';
     } else if (r.passiveReflections) {
-      html += '<p class="sub" style="margin:0">Nothing resolved. This needs broadband content as the probe, a crowd, air, or noise, and a stretch at least several seconds long. A dry close-miked mix gives it little to work with.</p>';
+      html += '<p class="sub" style="margin:0">Nothing resolved. This needs diffuse broadband energy spread across time (a crowd, air, room noise) with real spaced-mic arrivals to lock onto. A recording can still read as reverberant on direct-vs-room while giving this nothing, if the ambience is added reverb or a close mix rather than genuine room sound, because added reverb has no fixed geometry to measure.</p>';
     } else {
       html += '<p class="sub" style="margin:0;color:var(--accent)">Engine is out of date (no passive data). Hard refresh to load the new version.</p>';
     }
@@ -248,7 +248,9 @@
       html += '<div class="card"><h2>Spatial image (stereo)</h2>';
       html += '<p class="sub">How wide the space is, from the two channels. Low channel correlation means sound off the sides, which is what makes a room feel enveloping.</p>';
       html += '<div class="big" style="font-size:24px">' + r.stereo.width.charAt(0).toUpperCase() + r.stereo.width.slice(1) + '</div>';
-      html += '<p class="sub" style="margin:12px 0 0">Channel correlation ' + r.stereo.correlation + ', side energy ' + r.stereo.sideDb + ' dB. The image ' + r.stereo.lean + '.</p>';
+      html += '<p class="sub" style="margin:12px 0 0">Channels are ' + (r.stereo.corrWord || 'correlated') + ' (' + r.stereo.correlation + '), side energy ' + r.stereo.sideDb + ' dB. Left/right balance is ' + r.stereo.lean + '.</p>';
+      if ((r.stereo.width === "wide" || r.stereo.width === "very wide and enveloping") && r.stereo.correlation >= 0.5)
+        html += '<p class="sub" style="margin:8px 0 0">The channels still share a lot, so this width is more likely mixing, panning, or a stereo-miked source than a diffuse hall arriving from all sides.</p>';
       html += '</div>';
     } else if (r.stereo && !r.stereo.available) {
       html += '<div class="card"><h2>Spatial image</h2><p class="sub" style="margin:0">Mono source, so no spatial width. Direction and width need two channels, a stereo file or a tab capture.</p></div>';
@@ -273,7 +275,10 @@
 
     // Why it sounds this way
     if (r.physicalCauses && r.physicalCauses.length) {
-      html += '<div class="card"><h2>Why it sounds this way</h2><ul class="notes">';
+      var decayShaky = r.rt60 && (r.rt60.confidence === "unreliable" || r.rt60.confidence === "none");
+      html += '<div class="card"><h2>Why it sounds this way</h2>';
+      if (decayShaky) html += '<p class="sub" style="margin:0 0 10px">Decay confidence is low, so the frequency-balance and tail-texture causes are held back. Only what the reflections and direct-vs-room support is shown.</p>';
+      html += '<ul class="notes">';
       r.physicalCauses.forEach(function (c) { html += '<li>' + c + '</li>'; });
       html += '</ul></div>';
     }

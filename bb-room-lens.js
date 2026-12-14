@@ -443,8 +443,13 @@
     }
     if (!fr.length) return { qualities: [], centroidHz: null, tailQualities: [], tailCentroidHz: null };
     function words(cN, sN, fN) {
-      var w = [];
-      w.push(cN >= 0.22 ? "bright" : "dark");
+      var w = [], hz = cN * nyq;
+      // Absolute frequency, not a fraction of Nyquist: the old ratio made the
+      // threshold move with sample rate (0.22 was ~5.3 kHz at 48k), so ordinary
+      // bright mixes around 3 kHz read as dark. These cutoffs are in Hz.
+      if (hz >= 2600) w.push("bright");
+      else if (hz <= 1100) w.push("dark");
+      else w.push("balanced");
       w.push(sN >= 0.18 ? "thick" : "thin");
       if (fN >= 0.004) w.push("rough");
       if ((fN * 40 + sN) >= 0.55) w.push("tense");
@@ -462,7 +467,7 @@
 
   // Why the room acts the way it does: map the measured features to physical
   // causes. Honest, plain language, only what the numbers support.
-  function physicalCauses(refls, passive, drr, c80, rtLow, rtHigh, tailTone) {
+  function physicalCauses(refls, passive, drr, c80, rtLow, rtHigh, tailTone, decayTrusted) {
     var out = [], surf = [];
     (refls || []).forEach(function (r) { surf.push(r.delayMs); });
     (passive || []).forEach(function (r) { surf.push(r.delayMs); });
@@ -472,11 +477,15 @@
     }
     if (c80 != null && c80 <= -4 && (drr == null || drr <= -12)) out.push("A long tail with little direct sound, so a large enclosed volume with hard reflective surfaces, stone, concrete, plaster, glass, or bare wood, and not much soft absorption.");
     else if (c80 != null && c80 >= 2) out.push("The direct sound sits well ahead of the room, so a smaller or well-damped space, or mics placed close.");
-    if (rtLow != null && rtHigh != null) {
+    // The frequency-balance and tail-texture causes are read off the decay fit.
+    // When that fit is untrustworthy the band numbers are noise, so none of
+    // these claims hold. Skip them rather than explain a reading that isn't real.
+    if (decayTrusted && rtLow != null && rtHigh != null) {
       if (rtHigh < rtLow * 0.8) out.push("Highs die faster than lows, the natural signature of soft absorption up top, curtains, an audience, soft furnishings, or scattering surfaces.");
-      else if (rtHigh >= rtLow) out.push("Highs ring as long as the lows, which points to hard reflective surfaces with little high-frequency absorption, glass, tile, or bare plaster.");
+      else if (rtHigh > rtLow * 1.1) out.push("Highs ring longer than lows, which is unusual in a real room, it usually means hard bright surfaces like glass or tile, or that bright sustained material is inflating the high band.");
+      else out.push("Highs and lows decay at about the same rate, which points to hard reflective surfaces with little high-frequency absorption, glass, tile, or bare plaster.");
     }
-    if (tailTone && tailTone.length) {
+    if (decayTrusted && tailTone && tailTone.length) {
       if (tailTone.indexOf("rough") >= 0) out.push("The tail is rough, which usually means parallel hard walls or regular reflection spacing, a flutter or slapback.");
       if (tailTone.indexOf("tense") >= 0) out.push("The tail is tense, energy stacking at particular frequencies, room modes or a structural resonance.");
     }
@@ -563,8 +572,12 @@
     else if (sideDb < -3) width = "wide";
     else width = "very wide and enveloping";
     var lean = Math.abs(balanceDb) < 2 ? "centred" : (balanceDb > 0 ? "leans to the left" : "leans to the right");
+    var corrWord = corr >= 0.85 ? "highly correlated"
+      : corr >= 0.55 ? "fairly correlated"
+      : corr >= 0.2 ? "loosely correlated"
+      : "nearly uncorrelated";
     return {
-      available: true, silent: false, width: width, lean: lean,
+      available: true, silent: false, width: width, lean: lean, corrWord: corrWord,
       correlation: +corr.toFixed(2), sideDb: +sideDb.toFixed(1), balanceDb: +balanceDb.toFixed(1)
     };
   }
@@ -666,17 +679,21 @@
         tr.found ? tr.reflections : [], passive,
         tr.found ? tr.drrDb : null, tr.found ? tr.c80Db : null);
 
+      var decayTrusted = (confLevel === "solid" || confLevel === "fair");
       var causes = physicalCauses(
         tr.found ? tr.reflections : [], passive,
         tr.found ? tr.drrDb : null, tr.found ? tr.c80Db : null,
-        low.rt60, high.rt60, tone.tailQualities);
+        low.rt60, high.rt60, tone.tailQualities, decayTrusted);
 
       var stereo = (buf.numberOfChannels >= 2)
         ? stereoRead(buf.getChannelData(0), buf.getChannelData(1))
         : { available: false };
       if (stereo.available && !stereo.silent) {
-        if (stereo.width === "wide" || stereo.width === "very wide and enveloping")
-          causes.push("The two channels are only loosely correlated, so sound reaches the mics from many directions. That lateral energy is what makes a space feel wide and enveloping, the mark of a good hall.");
+        var wideImage = (stereo.width === "wide" || stereo.width === "very wide and enveloping");
+        if (wideImage && stereo.correlation < 0.5)
+          causes.push("Wide image and the two channels are " + stereo.corrWord + ", so sound reaches the mics from many directions. That lateral energy is what makes a space feel wide and enveloping, the mark of a good hall.");
+        else if (wideImage)
+          causes.push("The image is wide but the channels are still " + stereo.corrWord + " (" + stereo.correlation + "). That much shared signal usually means the width comes from mixing, panning, or a stereo-miked source, not from a diffuse hall field arriving from all sides.");
         else if (stereo.width === "narrow, nearly mono")
           causes.push("The two channels are nearly identical, so almost no lateral sound. That means a small or dead space, or a close, centred mic setup, with little reflection off the sides.");
       }
