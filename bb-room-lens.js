@@ -339,8 +339,17 @@
   // Delays are extra path length, not direction, and weak peaks can be echoes
   // of echoes rather than surfaces.
   function passiveReflections(x, sr) {
-    var win = 4096, FFTN = 8192;
-    var maxLag = Math.min(FFTN - 1, Math.round(0.06 * sr));
+    // The analysis frame holds `win` samples, so the autocorrelation is
+    // structurally zero past win-1 lags. The old 4096-sample frame capped the
+    // reach near 60 ms (about 34 ft to a surface), which is why a hall's far
+    // walls never showed. Widen the frame so the sonar can see the mid-field
+    // geometry out to ~150 ms (about 85 ft to a surface). A fully diffuse tail
+    // or added reverb still has no single far return to lock onto, so past the
+    // early reflections it stays quiet rather than invent a wall.
+    var win = Math.round(0.17 * sr);
+    var maxLag = Math.round(0.15 * sr);
+    var FFTN = 16384; while (FFTN < win + maxLag) FFTN <<= 1;
+    maxLag = Math.min(maxLag, win - 1, FFTN - 1);
     if (x.length < win * 4) return [];
     var xb = new Float32Array(x.length);
     for (var i = 0; i < x.length; i++) xb[i] = x[i] > 0 ? 1 : (x[i] < 0 ? -1 : 0);
@@ -673,7 +682,7 @@
       // a crowd can't hide: its geometry. Skipped for an IR (its own reflection
       // panel is already clean).
       var passive = opts.impulse ? [] : passiveReflections(x, sr);
-      if (passive.length) notes.push("The passive map reads the room's reflections from the whole recording by autocorrelation, using the crowd and ambient sound as the probe. More diffuse sound sharpens it. The distances are extra path length, not direction, and the weaker peaks can be echoes of echoes rather than surfaces.");
+      if (passive.length) notes.push("The passive map reads the room's reflections from the whole recording by autocorrelation, using the crowd and ambient sound as the probe. It now reaches to about 170 ft of path length, roughly an 85 ft surface, so it can see a hall's mid-field, not just the stage area. More diffuse sound sharpens it. The distances are extra path length, not direction; weaker peaks can be echoes of echoes rather than surfaces; and a fully diffuse tail or added reverb has no single far return, so past the early reflections it stays quiet rather than guess.");
 
       var space = classifySpace(broad.rt60, confLevel,
         tr.found ? tr.reflections : [], passive,
