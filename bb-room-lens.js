@@ -174,6 +174,40 @@
     return b.length % 2 ? b[m] : (b[m - 1] + b[m]) / 2;
   }
 
+  function percentile(a, p) {
+    if (!a.length) return null;
+    var b = a.slice().sort(function (x, y) { return x - y; });
+    var idx = (b.length - 1) * p, lo = Math.floor(idx), hi = Math.ceil(idx);
+    return lo === hi ? b[lo] : b[lo] + (b[hi] - b[lo]) * (idx - lo);
+  }
+
+  // Blind RT for dense, continuous material. The ordinary reader medians every
+  // falling passage, which buries the room under faster musical note-offs,
+  // because nothing in the room can ring down slower than the room itself. So
+  // the slow tail of the decay distribution reveals the hall. We take a high
+  // percentile and report it as a FLOOR ("at least"): very dense passages never
+  // let the tail finish, so the true RT is at or above this, never below.
+  function rt60Blind(x, sr) {
+    var fe = frameEnergy(x, sr, 10);
+    var db = dbEnvelope(fe.e);
+    var sm = new Float64Array(db.length);
+    for (var i = 0; i < db.length; i++) {
+      var a = i > 0 ? db[i - 1] : db[i], b = i < db.length - 1 ? db[i + 1] : db[i];
+      sm[i] = (a + db[i] + b) / 3;
+    }
+    var runs = decayRuns(sm, fe.hopMs), vals = [];
+    for (var i = 0; i < runs.length; i++) {
+      var r = rt60FromRun(sm, runs[i][0], runs[i][1], fe.hopMs);
+      if (typeof r === "number" && r > 0.1 && r < 6) vals.push(r);
+    }
+    if (vals.length < 6) return null;   // too few runs for a tail percentile to mean anything
+    return {
+      typicalSec: +median(vals).toFixed(2),
+      roomTailSec: +percentile(vals, 0.85).toFixed(2),
+      runs: vals.length
+    };
+  }
+
   function rt60Band(x, sr, kind) {
     var filtered = kind === "broadband" ? x : band(x, sr, kind);
     var fe = frameEnergy(filtered, sr, 10);        // 10 ms hop, smoother for music
@@ -707,6 +741,10 @@
           causes.push("The two channels are nearly identical, so almost no lateral sound. That means a small or dead space, or a close, centred mic setup, with little reflection off the sides.");
       }
 
+      var blind = opts.impulse ? null : rt60Blind(x, sr);
+      if (blind && blind.roomTailSec > blind.typicalSec + 0.3)
+        notes.push("On this dense material the ordinary decay reads short because note-offs outrun the room. The slow tail of the decay spread puts the room's own ring at a floor of about " + blind.roomTailSec.toFixed(1) + " s (the true figure is at or above that). A clip with more space in it would tighten this.");
+
       resolve({
         sampleRate: sr,
         durationSec: +(buf.length / sr).toFixed(1),
@@ -717,7 +755,9 @@
           broadband: broad.rt60, low: low.rt60, mid: mid.rt60, high: high.rt60,
           decaysUsed: totalDecays,
           confidence: confLevel || "none",
-          confidenceReasons: confReasons
+          confidenceReasons: confReasons,
+          roomTailSec: blind ? blind.roomTailSec : null,
+          typicalSec: blind ? blind.typicalSec : null
         },
         directToReverberantDb: tr.found ? tr.drrDb : null,
         clarityC80Db: tr.found ? tr.c80Db : null,

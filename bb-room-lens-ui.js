@@ -163,6 +163,9 @@
       if (r.rt60.confidenceReasons && r.rt60.confidenceReasons.length) {
         html += '<p class="conf-why">' + r.rt60.confidenceReasons.join(". ") + '.</p>';
       }
+      if (r.rt60.roomTailSec != null && r.rt60.typicalSec != null && r.rt60.roomTailSec > r.rt60.typicalSec + 0.3) {
+        html += '<p class="conf-why">Dense material: the number above is the typical decay. The room\'s own tail runs at least <b>' + r.rt60.roomTailSec.toFixed(1) + ' s</b> (a floor, the true figure is at or above it), read from the slowest clean decays.</p>';
+      }
     }
     html += '</div>';
 
