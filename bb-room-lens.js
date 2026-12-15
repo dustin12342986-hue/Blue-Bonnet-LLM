@@ -459,6 +459,76 @@
     }
   }
 
+  // Inverse FFT via the forward transform: conjugate, forward, conjugate, scale.
+  function ifft(re, im) {
+    var n = re.length;
+    for (var i = 0; i < n; i++) im[i] = -im[i];
+    fft(re, im);
+    for (var i = 0; i < n; i++) { re[i] /= n; im[i] = -im[i] / n; }
+  }
+
+  // Vocal-anchored reflection map. The lead vocal is panned dead centre, so the
+  // mid channel (L+R)/2 is a vocal-dominant reference: an illuminator of
+  // opportunity, the way passive radar uses a known transmitter. Cross-correlate
+  // each channel against that reference (matched filter) to pull delayed copies
+  // of the vocal, its reflections. The delay is range; the left/right balance of
+  // the match is bearing. Front/back and height can't come from two channels, so
+  // this is a top-down plan view, not a full 3D model.
+  function vocalAnchoredMap(L, R, sr) {
+    var n = Math.min(L.length, R.length);
+    var win = 4096, maxLag = Math.min(win - 1, Math.round(0.15 * sr));
+    var FFTN = 16384; while (FFTN < win + maxLag) FFTN <<= 1;
+    if (n < win * 4) return null;
+    var mid = new Float32Array(n), midE = 0;
+    for (var i = 0; i < n; i++) { var m = (L[i] + R[i]) * 0.5; mid[i] = m; midE += m * m; }
+    if (midE <= 1e-9) return null;   // no centre content to anchor on
+
+    function xcorr(a) {
+      var acc = new Float64Array(maxLag + 1), ea = 0, er = 0, wins = 0, maxWindows = 400, hop = win;
+      var total = Math.floor((n - win) / hop);
+      if (total > maxWindows) hop = Math.floor((n - win) / maxWindows);
+      for (var start = 0; start + win <= n; start += hop) {
+        var ar = new Float64Array(FFTN), ai = new Float64Array(FFTN), br = new Float64Array(FFTN), bi = new Float64Array(FFTN);
+        for (var k = 0; k < win; k++) { ar[k] = a[start + k]; br[k] = mid[start + k]; ea += a[start + k] * a[start + k]; er += mid[start + k] * mid[start + k]; }
+        fft(ar, ai); fft(br, bi);
+        var pr = new Float64Array(FFTN), pi = new Float64Array(FFTN);
+        for (var k = 0; k < FFTN; k++) { pr[k] = ar[k] * br[k] + ai[k] * bi[k]; pi[k] = ai[k] * br[k] - ar[k] * bi[k]; }
+        ifft(pr, pi);
+        for (var Lg = 0; Lg <= maxLag; Lg++) acc[Lg] += pr[Lg];
+        wins++; if (wins >= maxWindows + 2) break;
+      }
+      var norm = Math.sqrt(ea * er) || 1;
+      for (var Lg = 0; Lg <= maxLag; Lg++) acc[Lg] /= norm;
+      return acc;
+    }
+
+    var aL = xcorr(L), aR = xcorr(R);
+    var lo = Math.round(0.003 * sr), refs = [];
+    for (var k = lo + 1; k < maxLag - 1; k++) {
+      var c = (aL[k] + aR[k]) * 0.5;
+      var cPrev = (aL[k - 1] + aR[k - 1]) * 0.5, cNext = (aL[k + 1] + aR[k + 1]) * 0.5;
+      if (c > cPrev && c >= cNext && c > 0.03) {
+        var sum = aL[k] + aR[k];
+        var bearing = sum > 1e-9 ? (aL[k] - aR[k]) / sum : 0;   // +1 full left, -1 full right
+        bearing = Math.max(-1, Math.min(1, bearing));
+        var side = Math.abs(bearing) < 0.15 ? "center" : (bearing > 0 ? "left" : "right");
+        var delayMs = k / sr * 1000;
+        refs.push({
+          delayMs: +delayMs.toFixed(1),
+          pathFt: +(delayMs * FT_PER_MS).toFixed(1),
+          pathM: +(delayMs * M_PER_MS).toFixed(2),
+          surfaceFt: +(delayMs * FT_PER_MS / 2).toFixed(1),
+          bearing: +bearing.toFixed(2),
+          side: side,
+          strength: +c.toFixed(3)
+        });
+      }
+    }
+    refs.sort(function (a, b) { return b.strength - a.strength; });
+    refs = refs.slice(0, 10).sort(function (a, b) { return a.delayMs - b.delayMs; });
+    return refs.length ? { reflections: refs, maxSurfaceFt: +(maxLag / sr * 1000 * FT_PER_MS / 2).toFixed(0) } : null;
+  }
+
   // Tone, overall and from the tail alone. The overall colour blends source
   // and room. The quiet decaying frames, where the source has mostly gone and
   // the reverb is what's left, carry the ROOM's own colour, which is the part
@@ -731,6 +801,10 @@
       var stereo = (buf.numberOfChannels >= 2)
         ? stereoRead(buf.getChannelData(0), buf.getChannelData(1))
         : { available: false };
+      var vocalMap = (buf.numberOfChannels >= 2 && !opts.impulse)
+        ? vocalAnchoredMap(buf.getChannelData(0), buf.getChannelData(1), sr)
+        : null;
+      if (vocalMap) notes.push("The map uses the centred lead vocal as a reference signal (an illuminator of opportunity, like passive radar) and cross-correlates each channel against it. Each dot is a reflection: its distance is path length, its left/right is bearing off the vocal's centre. Front/back and height aren't recoverable from two channels, so this is a top-down plan view, not a full 3D model.");
       if (stereo.available && !stereo.silent) {
         var wideImage = (stereo.width === "wide" || stereo.width === "very wide and enveloping");
         if (wideImage && stereo.correlation < 0.5)
@@ -764,6 +838,7 @@
         reflections: tr.found ? tr.reflections : [],
         transientContrast: tr.found ? tr.contrast : null,
         passiveReflections: passive,
+        vocalMap: vocalMap,
         tone: tone,
         speedOfSound: C_MS,
         notes: notes

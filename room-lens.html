@@ -113,7 +113,7 @@
   <div class="results" id="results"></div>
 </div>
 
-<script src="bb-room-lens.js?v=10"></script>
+<script src="bb-room-lens.js?v=11"></script>
 <script>
 (function () {
   var fileIn = document.getElementById("fileIn");
@@ -260,6 +260,45 @@
     }
 
     // Tone
+    // Top-down room map from the vocal-anchored matched filter
+    html += '<div class="card"><h2>Room map (top-down)</h2>';
+    html += '<p class="sub">Built from the centred lead vocal as a reference signal. Distance out from the source is path length to a surface; left and right is bearing. Front/back and height can\'t come from two channels, so this is a plan view, not full 3D.</p>';
+    if (r.vocalMap && r.vocalMap.reflections && r.vocalMap.reflections.length) {
+      html += (function (vm) {
+        var W = 360, H = 300, cx = 180, cy = 270, maxR = 180, maxAng = 58 * Math.PI / 180;
+        var maxFt = Math.max(10, vm.maxSurfaceFt || 100);
+        var s = ['<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" style="display:block;background:var(--panel2);border-radius:12px">'];
+        [0.25, 0.5, 0.75, 1].forEach(function (f) {
+          var R = maxR * f, ax = cx - R * Math.sin(maxAng), ay = cy - R * Math.cos(maxAng), bx = cx + R * Math.sin(maxAng), by = cy - R * Math.cos(maxAng);
+          s.push('<path d="M ' + ax.toFixed(1) + ' ' + ay.toFixed(1) + ' A ' + R.toFixed(1) + ' ' + R.toFixed(1) + ' 0 0 1 ' + bx.toFixed(1) + ' ' + by.toFixed(1) + '" fill="none" stroke="var(--border)" stroke-width="1"/>');
+          s.push('<text x="' + (cx + 5) + '" y="' + (cy - R - 3).toFixed(1) + '" fill="var(--muted)" font-size="10">' + Math.round(maxFt * f) + ' ft</text>');
+        });
+        var lx = cx - maxR * Math.sin(maxAng), ly = cy - maxR * Math.cos(maxAng), rx = cx + maxR * Math.sin(maxAng), ry = cy - maxR * Math.cos(maxAng);
+        s.push('<line x1="' + cx + '" y1="' + cy + '" x2="' + lx.toFixed(1) + '" y2="' + ly.toFixed(1) + '" stroke="var(--border)" stroke-width="1"/>');
+        s.push('<line x1="' + cx + '" y1="' + cy + '" x2="' + rx.toFixed(1) + '" y2="' + ry.toFixed(1) + '" stroke="var(--border)" stroke-width="1"/>');
+        vm.reflections.forEach(function (x) {
+          var ang = x.bearing * maxAng, R = maxR * Math.min(1, x.surfaceFt / maxFt);
+          var px = cx - R * Math.sin(ang), py = cy - R * Math.cos(ang);
+          var rad = 3 + Math.min(5, x.strength * 12), op = Math.max(0.35, Math.min(1, x.strength * 3));
+          s.push('<circle cx="' + px.toFixed(1) + '" cy="' + py.toFixed(1) + '" r="' + rad.toFixed(1) + '" fill="var(--accent)" opacity="' + op.toFixed(2) + '"/>');
+        });
+        s.push('<circle cx="' + cx + '" cy="' + cy + '" r="5" fill="var(--text)"/>');
+        s.push('<text x="' + cx + '" y="' + (cy + 17) + '" fill="var(--muted)" font-size="11" text-anchor="middle">source / mics</text>');
+        s.push('<text x="' + (lx + 2).toFixed(1) + '" y="' + (ly - 5).toFixed(1) + '" fill="var(--muted)" font-size="11">left</text>');
+        s.push('<text x="' + (rx - 2).toFixed(1) + '" y="' + (ry - 5).toFixed(1) + '" fill="var(--muted)" font-size="11" text-anchor="end">right</text>');
+        s.push('</svg>');
+        return s.join('');
+      })(r.vocalMap);
+      html += '<table style="margin-top:10px">';
+      r.vocalMap.reflections.forEach(function (x) {
+        html += '<tr><td class="dist">' + x.surfaceFt + ' ft<span style="color:var(--muted);font-weight:400"> &nbsp;to a surface</span></td><td class="dim">' + x.delayMs + ' ms &nbsp;·&nbsp; ' + x.side + ' &nbsp;·&nbsp; strength ' + x.strength + '</td></tr>';
+      });
+      html += '</table>';
+    } else if (r.vocalMap === null || (r.vocalMap && !r.vocalMap.reflections)) {
+      html += '<p class="sub" style="margin:0">No map. This needs a stereo recording with a centred lead vocal to anchor on. A mono file, or one with no steady centre source, gives it nothing to reference.</p>';
+    }
+    html += '</div>';
+
     html += '<div class="card"><h2>Tone</h2><p class="sub">The colour of the sound. Overall blends the room and the source. The tail is the room\'s own colour.</p>';
     if (r.tone.qualities.length) {
       html += '<div class="chips">';
