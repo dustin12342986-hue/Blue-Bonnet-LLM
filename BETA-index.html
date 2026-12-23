@@ -251,6 +251,7 @@
 </style>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 <script src="bb-corpus-live.js"></script>
+<script src="bluebonnet-bridge.js"></script>
 <script src="bb-artist-lens.js"></script>
 <script src="bb-affect-null.js"></script>
 <script src="bb-audio-lens.js"></script>
@@ -4336,6 +4337,8 @@ Rules:
     startGalleryPick(queryText);
     const volatile = (know + (mem || "") + artistAside(queryText) + galleryAside()).trim();
     if (volatile) blocks.push({ type: "text", text: volatile });
+    // Bluebonnet OS laptop: what Blue Bonnet can do on it. Empty anywhere else.
+    if (window.BBBridge && BBBridge.active()) blocks.push({ type: "text", text: BBBridge.promptAddon() });
     return blocks;
   }
 
@@ -7538,6 +7541,8 @@ Rules:
 
       if (bubble) bubble.remove();   // re-rendered properly below, with Listen
       loadingRow.remove();
+      // Bluebonnet OS laptop: run any action lines in the reply and show the results.
+      if (window.BBBridge && BBBridge.active()) text = await BBBridge.handleReply(text);
       text = auditReply(text);
       {
         render("assistant", text);
@@ -7545,6 +7550,8 @@ Rules:
         stampTiming();
         saveCurrentChat();
         maybeUpdateMemory();
+        // Bluebonnet OS laptop: if that reply ran work steps, take the next one.
+        if (window.BBBridge && BBBridge.active()) BBBridge.maybeContinue(sendMessage, () => loading);
         // In conversation mode, speak the reply then automatically listen again
         if (conversationMode) {
           setLoading(false);
