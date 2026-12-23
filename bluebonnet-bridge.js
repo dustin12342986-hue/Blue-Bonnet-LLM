@@ -23,7 +23,7 @@
   var state = { present: false, paired: false, actions: [], last: [], steps: 0, wantMore: false };
   var MAX_STEPS = 12;
   // Actions whose results Blue Bonnet needs to see before its next step.
-  var CONTINUE = ["status", "list_folder", "list_apps", "read_file", "run_command",
+  var CONTINUE = ["status", "list_folder", "list_apps", "apps_for", "read_file", "run_command",
                   "project_open", "project_files", "project_read", "project_write", "project_run"];
 
   function token() { try { return localStorage.getItem(TOKEN_KEY) || ""; } catch (e) { return ""; } }
@@ -69,6 +69,7 @@
     "open_suite {name: My apps | Production | Entertainment}",
     "open_app {name}: an installed app or one of their web apps by name, like Spotify, YouTube Music, Mixxx or Adulting",
     "list_apps: names of everything they can open",
+    "apps_for {goal}: the installed apps that fit something they want to do, like beats, record, draw, dj, video, photo, slides, show, write",
     "open_folder {path}: a folder in their home folder, like ~/Music",
     "open_web_page {url}: an https address",
     "list_folder {path}: names of things in a folder",
@@ -85,16 +86,30 @@
     "  project_close {name}"
   ].join("\n");
 
+  // Only list what this laptop's helper offers (older setups lack the newest actions).
+  function helpForThisLaptop() {
+    if (!state.actions.length) return ACTION_HELP;
+    return ACTION_HELP.split("\n").filter(function (line) {
+      var m = /^(\w+)/.exec(line);
+      return !m || line.charAt(0) === " " || state.actions.indexOf(m[1]) !== -1
+        || /^(Building|Big)/.test(line);
+    }).join("\n");
+  }
+
   function promptAddon() {
     if (!active()) return "";
     var s = "BLUEBONNET LAPTOP\n"
       + "You are running on the person's Bluebonnet OS laptop and can act on it when they ask.\n"
       + "To act, put one line per action at the very end of your reply, exactly like:\n"
       + "[[bluebonnet: {\"action\": \"open_suite\", \"name\": \"Production\"}]]\n"
-      + "Actions:\n" + ACTION_HELP + "\n"
+      + "Actions:\n" + helpForThisLaptop() + "\n"
       + "Rules: act only when they ask. Say in one short line what you're doing. Never say it's done; "
       + "the laptop shows the result. Big actions are confirmed by the person on the laptop screen, "
       + "so ask them to look for the Allow button.\n"
+      + "When they say they want to do something (\"I want to make some beats\", \"record a song\", "
+      + "\"draw\"), look it up with apps_for (or list_apps if apps_for isn't offered), then suggest one "
+      + "or two of their installed apps with one short reason each, and ask which to open. Open it "
+      + "with open_app once they pick or say yes. If nothing fitting is installed, say so plainly.\n"
       + "For bigger jobs (\"work on building this\"), go one step at a time: a few actions per reply, "
       + "then read the results you get back and take the next step. Write whole files with "
       + "project_write. When the job is finished, or you need a decision from them, stop and say so "
