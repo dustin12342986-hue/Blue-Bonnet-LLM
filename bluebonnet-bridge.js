@@ -52,16 +52,31 @@
       .catch(function () { return false; });
   }
 
+  var lastPairAsk = 0;
+
   function init() {
-    return call("/hello", { method: "GET" }, 1500)
+    // 20 seconds: Chrome may first ask "allow this site to reach apps on this device".
+    return call("/hello", { method: "GET" }, 20000)
       .then(function (j) {
         if (!j || !j.bluebonnet) return false;
         state.present = true;
         state.actions = j.actions || [];
         state.paired = !!j.paired;
-        return state.paired ? true : pair();
+        if (state.paired) return true;
+        // Ask "Connect Blue Bonnet?" on the laptop at most once every 5 minutes.
+        if (Date.now() - lastPairAsk < 300000) return false;
+        lastPairAsk = Date.now();
+        return pair();
       })
       .catch(function () { state.present = false; return false; });
+  }
+
+  // Keep looking for the laptop helper on a Linux computer, so the page connects
+  // even if it opened before the helper started or before Chrome's Allow.
+  function keepTrying() {
+    var ua = navigator.userAgent || "";
+    if (!/Linux|X11/.test(ua) || /Android/.test(ua)) return;
+    init().then(function (ok) { if (!ok) setTimeout(keepTrying, 10000); });
   }
 
   var ACTION_HELP = [
@@ -180,5 +195,6 @@
 
   window.BBBridge = { init: init, active: active, promptAddon: promptAddon, handleReply: handleReply,
                       maybeContinue: maybeContinue, _state: state };
-  init();
+  var uaNow = (typeof navigator !== "undefined" && navigator.userAgent) || "";
+  if (/Linux|X11/.test(uaNow) && !/Android/.test(uaNow)) keepTrying(); else init();
 })();
